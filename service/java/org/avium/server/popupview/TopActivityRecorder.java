@@ -265,31 +265,43 @@ final class TopActivityRecorder {
      */
     void moveTopMiniToPinned(Object task) {
         synchronized (mFocusLock) {
+            final Object rootTask = (task != null && mBridge != null)
+                    ? mBridge.getRootTask(task) : null;
+            final Object targetRoot = rootTask != null ? rootTask : task;
             final int n = mTopMiniWindowActivity.size();
-            if (n == 0) {
+            if (n == 0 && targetRoot == null) {
                 return;
             }
             final Object prevPinnedTask = PinnedWindowOverlayController.getInstance().getTask();
-            if (prevPinnedTask != null && prevPinnedTask != task && mBridge != null) {
+            if (prevPinnedTask != null && prevPinnedTask != targetRoot && mBridge != null) {
                 mBridge.setAlwaysOnTop(prevPinnedTask, false);
             }
-            int targetIndex = n - 1;
-            final Object rootTask = (task != null && mBridge != null)
-                    ? mBridge.getRootTask(task) : null;
-            for (int i = n - 1; i >= 0; --i) {
-                final Object miniTask = mTopMiniWindowActivity.get(i).task;
-                final Object miniRootTask = (miniTask != null && mBridge != null)
-                        ? mBridge.getRootTask(miniTask) : null;
-                if (miniTask == task || (rootTask != null && miniRootTask == rootTask)) {
-                    targetIndex = i;
-                    break;
+            if (n > 0) {
+                int targetIndex = n - 1;
+                for (int i = n - 1; i >= 0; --i) {
+                    final Object miniTask = mTopMiniWindowActivity.get(i).task;
+                    final Object miniRootTask = (miniTask != null && mBridge != null)
+                            ? mBridge.getRootTask(miniTask) : null;
+                    if (miniTask == task || (rootTask != null && miniRootTask == rootTask)) {
+                        targetIndex = i;
+                        break;
+                    }
                 }
+                mTopPinnedWindowActivity = new ActivityInfo(mTopMiniWindowActivity.get(targetIndex));
+                if (targetRoot != null) {
+                    mTopPinnedWindowActivity.task = targetRoot;
+                }
+            } else if (mBridge != null) {
+                final Object topAct = mBridge.getTopRunningActivityForTask(targetRoot);
+                mTopPinnedWindowActivity = new ActivityInfo(
+                        mBridge.getActivityComponent(topAct),
+                        mBridge.getActivityPackageName(topAct),
+                        targetRoot,
+                        mBridge.isActivityTypeHome(topAct));
             }
-            mTopPinnedWindowActivity = new ActivityInfo(mTopMiniWindowActivity.get(targetIndex));
             PopUpViewLogger.topD(TAG, "moveTopMiniToPinned: " + mTopPinnedWindowActivity);
             mTopMiniWindowActivity.clear();
             DimmerWindow.getInstance().setTask(null);
-            final Object targetRoot = rootTask != null ? rootTask : task;
             mHandler.postDelayed(() -> {
                 synchronized (mFocusLock) {
                     if (mBridge != null && targetRoot != null

@@ -167,9 +167,13 @@ class PopUpViewTransitionAnimationAdapter {
     }
 
     protected void recordLiveFrame(float cornerRadius) {
+        recordLiveFrameWithOffset(cornerRadius, 0, 0);
+    }
+
+    protected void recordLiveFrameWithOffset(float cornerRadius, int offsetX, int offsetY) {
         mTransformation.getMatrix().getValues(mMatrix);
-        mLastPosX = Math.round(mMatrix[Matrix.MTRANS_X]);
-        mLastPosY = Math.round(mMatrix[Matrix.MTRANS_Y]);
+        mLastPosX = Math.round(mMatrix[Matrix.MTRANS_X] + offsetX);
+        mLastPosY = Math.round(mMatrix[Matrix.MTRANS_Y] + offsetY);
         mLastScale = mMatrix[Matrix.MSCALE_X];
         mLastCornerRadius = cornerRadius;
         mHasLiveFrame = true;
@@ -188,7 +192,7 @@ class PopUpViewTransitionAnimationAdapter {
         t.setMatrix(mLeash, mTransformation.getMatrix(), mMatrix);
         t.setAlpha(mLeash, mTransformation.getAlpha());
         t.setCornerRadius(mLeash, radius);
-        if (!mChange.mPopUpView.mWindowCrop.isEmpty()) {
+        if (mChange.mPopUpView != null && !mChange.mPopUpView.mWindowCrop.isEmpty()) {
             final Rect endCrop = mChange.mPopUpView.mWindowCrop;
             final Rect startBounds = mChange.mPopUpView.mStartDragBounds;
             if (!mChange.hasPopUpViewFlags(FLAG_LAUNCH_POP_UP_VIEW_FROM_RECENTS)
@@ -289,6 +293,10 @@ class PopUpViewTransitionAnimationAdapter {
             if (!mLeash.isValid()) {
                 return;
             }
+            final float radius = computeCornerRadius(currentPlayTime);
+            final Rect endAbsBounds = mChange.getEndAbsBounds();
+            recordLiveFrameWithOffset(radius, endAbsBounds.left, endAbsBounds.top);
+
             mTransformation.getMatrix().postTranslate(mContentRelOffset.x, mContentRelOffset.y);
             t.setMatrix(mLeash, mTransformation.getMatrix(), mMatrix);
             t.setAlpha(mLeash, mTransformation.getAlpha());
@@ -307,10 +315,7 @@ class PopUpViewTransitionAnimationAdapter {
             mRect.top = (int) (clipRect.top * mVecs[3] + 0.5f);
             mRect.bottom = (int) (clipRect.bottom * mVecs[3] + 0.5f);
             t.setCrop(mLeash, mRect);
-
-            final float radius = computeCornerRadius(currentPlayTime);
             t.setCornerRadius(mLeash, radius);
-            recordLiveFrame(radius);
         }
     }
 }

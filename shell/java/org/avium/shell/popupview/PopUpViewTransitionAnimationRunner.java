@@ -129,6 +129,13 @@ final class PopUpViewTransitionAnimationRunner {
                     for (PopUpViewTransitionAnimationAdapter adapter : adapters) {
                         adapter.onAnimationEnd(endT);
                     }
+                } else {
+                    for (PopUpViewTransitionAnimationAdapter adapter : adapters) {
+                        if (adapter instanceof PopUpViewTransitionAnimationAdapter.SnapshotAdapter
+                                && adapter.mLeash.isValid()) {
+                            endT.remove(adapter.mLeash);
+                        }
+                    }
                 }
                 mController.onAnimationFinished(transition);
             }

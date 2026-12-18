@@ -85,43 +85,60 @@ final class PinnedWindowDismissView extends FrameLayout {
     }
 
     void showOnScreen(Looper looper) {
-        if (mAddedToWm || mWindowManager == null) {
+        if (mWindowManager == null) {
             return;
         }
-        mHandler = new Handler(looper);
-        mWmLayoutParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                mDismissThresholdY,
-                TYPE_PINNED_WINDOW_DISMISS_HINT,
-                FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL | FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.RGBA_8888);
-        mWmLayoutParams.setTrustedOverlay();
-        mWmLayoutParams.layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        mWmLayoutParams.setTitle(TAG);
-        mWmLayoutParams.privateFlags |= SYSTEM_FLAG_SHOW_FOR_ALL_USERS;
-        mWmLayoutParams.gravity = Gravity.AXIS_SPECIFIED | Gravity.TOP;
-        mWmLayoutParams.setFitInsetsTypes(0);
-        mWmLayoutParams.x = 0;
-        mWmLayoutParams.y = 0;
-        try {
-            PopUpViewLogger.d(TAG, "start showOnScreen");
-            mAddedToWm = true;
-            mHandler.post(() -> {
-                try {
-                    mWindowManager.addView(this, mWmLayoutParams);
-                } catch (Exception e) {
-                    PopUpViewLogger.e(TAG, "addView failed", e);
-                    mAddedToWm = false;
-                }
-            });
-        } catch (Exception e) {
-            PopUpViewLogger.e(TAG, "add to wm error", e);
-            mAddedToWm = false;
+        if (mHandler == null || mHandler.getLooper() != looper) {
+            mHandler = new Handler(looper);
+        }
+        if (Looper.myLooper() != looper) {
+            mHandler.post(() -> showOnScreenInternal());
+        } else {
+            showOnScreenInternal();
+        }
+    }
+
+    private void showOnScreenInternal() {
+        if (!mAddedToWm) {
+            mWmLayoutParams = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    mDismissThresholdY,
+                    TYPE_PINNED_WINDOW_DISMISS_HINT,
+                    FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL | FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.RGBA_8888);
+            mWmLayoutParams.setTrustedOverlay();
+            mWmLayoutParams.layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            mWmLayoutParams.setTitle(TAG);
+            mWmLayoutParams.privateFlags |= SYSTEM_FLAG_SHOW_FOR_ALL_USERS;
+            mWmLayoutParams.gravity = Gravity.AXIS_SPECIFIED | Gravity.TOP;
+            mWmLayoutParams.setFitInsetsTypes(0);
+            mWmLayoutParams.x = 0;
+            mWmLayoutParams.y = 0;
+            try {
+                PopUpViewLogger.d(TAG, "start showOnScreen");
+                mWindowManager.addView(this, mWmLayoutParams);
+                mAddedToWm = true;
+            } catch (Exception e) {
+                PopUpViewLogger.e(TAG, "addView failed", e);
+                mAddedToWm = false;
+                return;
+            }
         }
         animateToVisibility(true, ANIMATION_START_DELAY_SHOW, DEFAULT_FADE_DURATION);
     }
 
     void hideOnScreen(boolean isDismiss) {
+        if (mHandler != null && Looper.myLooper() != mHandler.getLooper()) {
+            mHandler.post(() -> hideOnScreenInternal(isDismiss));
+        } else {
+            hideOnScreenInternal(isDismiss);
+        }
+    }
+
+    private void hideOnScreenInternal(boolean isDismiss) {
+        if (!mAddedToWm) {
+            return;
+        }
         PopUpViewLogger.d(TAG, "start hideOnScreen isDismiss=" + isDismiss);
         animateToVisibility(false,
                 isDismiss ? ANIMATION_START_DELAY_HIDE : 0L,
@@ -149,20 +166,26 @@ final class PinnedWindowDismissView extends FrameLayout {
     }
 
     private void dismiss() {
-        if (mAddedToWm && mHandler != null && mWindowManager != null) {
-            try {
-                PopUpViewLogger.d(TAG, "start dismiss");
-                mAddedToWm = false;
-                mHandler.post(() -> {
-                    try {
-                        mWindowManager.removeView(this);
-                    } catch (Exception e) {
-                        PopUpViewLogger.w(TAG, "removeView failed", e);
-                    }
-                });
-            } catch (Exception e) {
-                PopUpViewLogger.e(TAG, "remove from wm error", e);
-            }
+        if (!mAddedToWm || mWindowManager == null) {
+            return;
+        }
+        if (mHandler != null && Looper.myLooper() != mHandler.getLooper()) {
+            mHandler.post(this::dismissInternal);
+        } else {
+            dismissInternal();
+        }
+    }
+
+    private void dismissInternal() {
+        if (!mAddedToWm || mWindowManager == null) {
+            return;
+        }
+        PopUpViewLogger.d(TAG, "start dismiss");
+        mAddedToWm = false;
+        try {
+            mWindowManager.removeViewImmediate(this);
+        } catch (Exception e) {
+            PopUpViewLogger.w(TAG, "removeView failed", e);
         }
     }
 

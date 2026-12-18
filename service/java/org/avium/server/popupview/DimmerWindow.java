@@ -66,9 +66,9 @@ final class DimmerWindow {
     @Nullable private Object mLastDimmerTask;
     private WindowManager mWindowManager;
 
-    private boolean mIsWindowAdded = false;
-    private boolean mShowing = false;
-    private boolean mSingleTapOnly = false;
+    private volatile boolean mIsWindowAdded = false;
+    private volatile boolean mShowing = false;
+    private volatile boolean mSingleTapOnly = false;
 
     private static final class InstanceHolder {
         private static final DimmerWindow INSTANCE = new DimmerWindow();
@@ -234,6 +234,7 @@ final class DimmerWindow {
             return;
         }
         try {
+            mFadeInAnimator.cancel();
             mWindowManager.removeView(mDimView);
             mIsWindowAdded = false;
             mShowing = false;

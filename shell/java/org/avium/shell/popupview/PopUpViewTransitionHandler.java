@@ -131,6 +131,25 @@ public class PopUpViewTransitionHandler implements Transitions.TransitionHandler
         if (!FEATURE_SUPPORTED) {
             return null;
         }
+        if (request.getRemoteTransition() != null
+                || (request.getDisplayChanges() != null
+                        && !request.getDisplayChanges().isEmpty())) {
+            return null;
+        }
+        final int type = request.getType();
+        if (type != TRANSIT_CHANGE
+                && type != TRANSIT_OPEN
+                && type != TRANSIT_TO_FRONT
+                && type != TRANSIT_CLOSE
+                && type != TRANSIT_TO_BACK) {
+            return null;
+        }
+        final int flags = request.getFlags();
+        if ((flags & (TRANSIT_FLAG_IS_RECENTS
+                | TRANSIT_FLAG_KEYGUARD_GOING_AWAY
+                | TRANSIT_FLAG_KEYGUARD_LOCKED)) != 0) {
+            return null;
+        }
         final ActivityManager.RunningTaskInfo taskInfo = request.getTriggerTask();
         if (taskInfo == null
                 || !WindowConfiguration.isPopUpWindowMode(taskInfo.getWindowingMode())) {

@@ -67,7 +67,10 @@ final class MiniWindowEdgeBarHelper {
     private int mDragScaleType = DRAG_SCALE_TYPE_NONE;
     private float mStartScale = 1.0f;
     private Point mStartCenterPos = new Point();
+    private float mStartX = 0f;
     private float mStartY = 0f;
+    private boolean mDragIsLandscape = false;
+    private boolean mDragActive = false;
     private float mCurrentScale = 1.0f;
 
     void init(PopUpViewWmBridge bridge) {
@@ -121,11 +124,28 @@ final class MiniWindowEdgeBarHelper {
         return true;
     }
 
+    private boolean isDisplayLandscape() {
+        if (mBridge != null && mTask != null) {
+            final Object dc = mBridge.getDisplayContent(mTask);
+            if (dc != null) {
+                final int rot = mBridge.getDisplayRotation(dc);
+                return rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270;
+            }
+        }
+        return false;
+    }
+
     private void handleActionDown(MotionEvent event) {
         if (!mBarTouchBounds.contains(event.getRawX(), event.getRawY())) {
+            mDragActive = false;
+            mStartX = 0f;
+            mStartY = 0f;
             return;
         }
+        mDragActive = true;
+        mStartX = event.getRawX();
         mStartY = event.getRawY();
+        mDragIsLandscape = isDisplayLandscape();
         if (mTaskWindowSurfaceInfo != null) {
             mStartScale = mTaskWindowSurfaceInfo.getWindowSurfaceScale();
             mCurrentScale = mStartScale;
@@ -134,25 +154,28 @@ final class MiniWindowEdgeBarHelper {
     }
 
     private void handleActionMove(MotionEvent event) {
-        if (mStartY == 0f || mTaskWindowSurfaceInfo == null || mTask == null || mView == null) {
+        if (!mDragActive || mTaskWindowSurfaceInfo == null || mTask == null || mView == null) {
             return;
         }
+        final float dragDistance = mDragIsLandscape
+                ? (event.getRawX() - mStartX)
+                : (event.getRawY() - mStartY);
         if (!mScrolling) {
-            final float deltaY = Math.abs(event.getRawY() - mStartY);
-            if (deltaY > mDragSlop) {
+            if (Math.abs(dragDistance) > mDragSlop) {
                 mScrolling = true;
             } else {
                 return;
             }
         }
 
-        final float dragDistanceY = event.getRawY() - mStartY;
-        final float displayHeight = mView.getContext().getResources().getDisplayMetrics().heightPixels;
-        if (displayHeight <= 0f) {
+        final float axisLength = mDragIsLandscape
+                ? mView.getContext().getResources().getDisplayMetrics().widthPixels
+                : mView.getContext().getResources().getDisplayMetrics().heightPixels;
+        if (axisLength <= 0f) {
             return;
         }
 
-        final float scaleDelta = (dragDistanceY / displayHeight) * 1.2f;
+        final float scaleDelta = (dragDistance / axisLength) * 1.2f;
         final float newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, mStartScale + scaleDelta));
         mCurrentScale = newScale;
 
@@ -224,18 +247,22 @@ final class MiniWindowEdgeBarHelper {
                 return mScrolling;
 
             case MotionEvent.ACTION_UP:
+                mDragActive = false;
+                mStartX = 0f;
+                mStartY = 0f;
                 if (mScrolling) {
                     mScrolling = false;
-                    mStartY = 0f;
                     handleDragEnd();
                     return true;
                 }
                 break;
 
             case MotionEvent.ACTION_CANCEL:
+                mDragActive = false;
+                mStartX = 0f;
+                mStartY = 0f;
                 if (mScrolling) {
                     mScrolling = false;
-                    mStartY = 0f;
                     restoreOriginalState();
                     return true;
                 }
@@ -348,7 +375,10 @@ final class MiniWindowEdgeBarHelper {
             mTaskWindowSurfaceInfo = null;
         }
         mScrolling = false;
+        mDragActive = false;
+        mStartX = 0f;
         mStartY = 0f;
+        mDragIsLandscape = false;
         mDragScaleType = DRAG_SCALE_TYPE_NONE;
         onResizeChanged();
     }

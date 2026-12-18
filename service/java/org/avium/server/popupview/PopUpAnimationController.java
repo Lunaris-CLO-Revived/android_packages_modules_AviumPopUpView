@@ -53,7 +53,6 @@ final class PopUpAnimationController {
     private final Choreographer.FrameCallback mFrameRotationReflowCallback;
 
     private final Object mLock = new Object();
-    private final Object mCancelLock = new Object();
 
     private boolean mApplyScheduled;
     private int mBoundHeight;
@@ -115,8 +114,8 @@ final class PopUpAnimationController {
         mFrameRotationReflowCallback = frameTimeNanos -> startRotationReflowAnimation();
         mFrameCancelCallback = frameTimeNanos -> {
             final boolean shouldCancel;
-            synchronized (mCancelLock) {
-                shouldCancel = mIsCancelling || isAnimating();
+            synchronized (mLock) {
+                shouldCancel = mIsCancelling || isAnimatingLocked();
             }
             if (shouldCancel) {
                 PopUpViewLogger.d(TAG, "cancelAnimation()");
@@ -144,8 +143,9 @@ final class PopUpAnimationController {
                 if (mRotationReflowAnimator != null) {
                     mRotationReflowAnimator.cancel();
                 }
-                synchronized (mCancelLock) {
+                synchronized (mLock) {
                     mIsCancelling = false;
+                    mIsAnimating = false;
                 }
             }
         };
@@ -156,9 +156,15 @@ final class PopUpAnimationController {
     }
 
     void setTask(Object task) {
-        mTask = task;
-        if (mTask != null) {
-            mFrameTransaction = mBridge.createTransaction();
+        synchronized (mLock) {
+            if (mFrameTransaction != null) {
+                mFrameTransaction.close();
+                mFrameTransaction = null;
+            }
+            mTask = task;
+            if (mTask != null) {
+                mFrameTransaction = mBridge.createTransaction();
+            }
         }
     }
 
@@ -228,18 +234,16 @@ final class PopUpAnimationController {
             synchronized (mLock) {
                 final float progress = (float) animation.getAnimatedValue();
                 final float currentScale = startScale + ((endScale - startScale) * progress);
-                synchronized (mCancelLock) {
-                    if (!mIsCancelling && mTask != null && mFrameTransaction != null) {
-                        final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
-                        if (leash != null && leash.isValid()) {
-                            final Point pos = getCrossOverPosition(currentScale);
-                            final float cornerRadius = getTaskCornerRadius();
-                            mFrameTransaction.setPosition(leash, pos.x, pos.y);
-                            mFrameTransaction.setScale(leash, currentScale, currentScale);
-                            mFrameTransaction.setCornerRadius(leash, cornerRadius);
-                        }
-                        mLastAnimatingScale = currentScale;
+                if (!mIsCancelling && mTask != null && mFrameTransaction != null) {
+                    final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
+                    if (leash != null && leash.isValid()) {
+                        final Point pos = getCrossOverPosition(currentScale);
+                        final float cornerRadius = getTaskCornerRadius();
+                        mFrameTransaction.setPosition(leash, pos.x, pos.y);
+                        mFrameTransaction.setScale(leash, currentScale, currentScale);
+                        mFrameTransaction.setCornerRadius(leash, cornerRadius);
                     }
+                    mLastAnimatingScale = currentScale;
                 }
                 scheduleApplyTransaction();
             }
@@ -254,7 +258,7 @@ final class PopUpAnimationController {
             @Override
             public void onAnimationEnd(Animator animation) {
                 PopUpViewLogger.d(TAG, "startCrossOverAnimation: onAnimationEnd");
-                synchronized (mCancelLock) {
+                synchronized (mLock) {
                     if (!mIsCancelling && mTask != null && mFrameTransaction != null) {
                         final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
                         if (leash != null && leash.isValid()) {
@@ -266,9 +270,7 @@ final class PopUpAnimationController {
                         }
                         mLastAnimatingScale = -1.0f;
                     }
-                }
-                scheduleApplyTransaction();
-                synchronized (mLock) {
+                    scheduleApplyTransaction();
                     mIsAnimating = false;
                 }
             }
@@ -312,15 +314,13 @@ final class PopUpAnimationController {
                 final float progress = (float) animation.getAnimatedValue();
                 final float currentAlpha = startAlpha + (0.0f - startAlpha) * progress;
                 final float currentScale = startScale + (endScale - startScale) * progress;
-                synchronized (mCancelLock) {
-                    if (!mIsCancelling && mTask != null && mFrameTransaction != null) {
-                        final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
-                        if (leash != null && leash.isValid()) {
-                            final Point pos = getPosition(currentScale);
-                            mFrameTransaction.setPosition(leash, pos.x, pos.y);
-                            mFrameTransaction.setAlpha(leash, currentAlpha);
-                            mFrameTransaction.setScale(leash, currentScale, currentScale);
-                        }
+                if (!mIsCancelling && mTask != null && mFrameTransaction != null) {
+                    final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
+                    if (leash != null && leash.isValid()) {
+                        final Point pos = getPosition(currentScale);
+                        mFrameTransaction.setPosition(leash, pos.x, pos.y);
+                        mFrameTransaction.setAlpha(leash, currentAlpha);
+                        mFrameTransaction.setScale(leash, currentScale, currentScale);
                     }
                 }
                 scheduleApplyTransaction();
@@ -336,7 +336,7 @@ final class PopUpAnimationController {
             @Override
             public void onAnimationEnd(Animator animation) {
                 PopUpViewLogger.d(TAG, "startExitAnimation: onAnimationEnd");
-                synchronized (mCancelLock) {
+                synchronized (mLock) {
                     if (!mIsCancelling) {
                         if (mTask != null && mFrameTransaction != null) {
                             final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
@@ -352,9 +352,7 @@ final class PopUpAnimationController {
                             mBridge.getAnimationHandler().post(cb::onAnimationEnded);
                         }
                     }
-                }
-                scheduleApplyTransaction();
-                synchronized (mLock) {
+                    scheduleApplyTransaction();
                     mIsAnimating = false;
                 }
             }
@@ -403,12 +401,10 @@ final class PopUpAnimationController {
                 x = Math.round(startPos.x + (endPos.x - startPos.x) * progress);
                 y = Math.round(startPos.y + (endPos.y - startPos.y) * progress);
                 currentScale = Math.max(0.05f, startScale + ((endScale - startScale) * progress));
-                synchronized (mCancelLock) {
-                    if (mIsCancelling || mTask == null || mFrameTransaction == null) {
-                        return;
-                    }
-                    setTaskPosition(x, y, currentScale, boundW, boundH);
+                if (mIsCancelling || mTask == null || mFrameTransaction == null) {
+                    return;
                 }
+                setTaskPosition(x, y, currentScale, boundW, boundH);
                 scheduleApplyTransaction();
             }
             PinnedWindowOverlayController.getInstance().updateOverlayPosition(
@@ -424,7 +420,9 @@ final class PopUpAnimationController {
             @Override
             public void onAnimationEnd(Animator animation) {
                 PopUpViewLogger.d(TAG, "startToggleResizeAnimation: onAnimationEnd");
-                synchronized (mCancelLock) {
+                final boolean shouldUpdateOverlay;
+                synchronized (mLock) {
+                    shouldUpdateOverlay = !mIsCancelling;
                     if (!mIsCancelling) {
                         if (mTask != null && mFrameTransaction != null) {
                             setTaskPosition(endPos.x, endPos.y, endScale, boundW, boundH);
@@ -434,14 +432,12 @@ final class PopUpAnimationController {
                             mBridge.getAnimationHandler().post(cb::onAnimationEnded);
                         }
                     }
+                    scheduleApplyTransaction();
+                    mIsAnimating = false;
                 }
-                scheduleApplyTransaction();
-                if (!mIsCancelling) {
+                if (shouldUpdateOverlay) {
                     PinnedWindowOverlayController.getInstance().updateOverlayPosition(
                             endPos.x, endPos.y, boundW, boundH, endScale);
-                }
-                synchronized (mLock) {
-                    mIsAnimating = false;
                 }
             }
         });
@@ -499,23 +495,21 @@ final class PopUpAnimationController {
                 y = Math.round(startPos.y + (endPos.y - startPos.y) * t);
                 scale = Math.max(0.05f, startScale + (endScale - startScale) * t);
                 final float radius = startRadius + (endRadius - startRadius) * t;
-                synchronized (mCancelLock) {
-                    if (mIsCancelling || mTask == null || mFrameTransaction == null) {
-                        return;
-                    }
-                    final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
-                    if (leash != null && leash.isValid()) {
-                        mFrameTransaction.setPosition(leash, x, y)
-                                .setWindowCrop(leash, boundW, boundH)
-                                .setScale(leash, scale, scale)
-                                .setCornerRadius(leash, radius)
-                                .show(leash);
-                    }
-                    mCurrentAnimX = x;
-                    mCurrentAnimY = y;
-                    mCurrentAnimScale = scale;
-                    mHasAnimPosition = true;
+                if (mIsCancelling || mTask == null || mFrameTransaction == null) {
+                    return;
                 }
+                final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
+                if (leash != null && leash.isValid()) {
+                    mFrameTransaction.setPosition(leash, x, y)
+                            .setWindowCrop(leash, boundW, boundH)
+                            .setScale(leash, scale, scale)
+                            .setCornerRadius(leash, radius)
+                            .show(leash);
+                }
+                mCurrentAnimX = x;
+                mCurrentAnimY = y;
+                mCurrentAnimScale = scale;
+                mHasAnimPosition = true;
                 scheduleApplyTransaction();
             }
             if (isPinned) {
@@ -531,7 +525,9 @@ final class PopUpAnimationController {
 
             @Override
             public void onAnimationEnd(Animator animation) {
-                synchronized (mCancelLock) {
+                final boolean shouldUpdateOverlay;
+                synchronized (mLock) {
+                    shouldUpdateOverlay = !mIsCancelling && isPinned;
                     if (!mIsCancelling && mTask != null && mFrameTransaction != null) {
                         final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
                         if (leash != null && leash.isValid()) {
@@ -550,14 +546,12 @@ final class PopUpAnimationController {
                             mBridge.getAnimationHandler().post(cb::onAnimationEnded);
                         }
                     }
+                    scheduleApplyTransaction();
+                    mIsAnimating = false;
                 }
-                scheduleApplyTransaction();
-                if (!mIsCancelling && isPinned) {
+                if (shouldUpdateOverlay) {
                     PinnedWindowOverlayController.getInstance().updateOverlayPosition(
                             endPos.x, endPos.y, boundW, boundH, endScale);
-                }
-                synchronized (mLock) {
-                    mIsAnimating = false;
                 }
             }
         });
@@ -570,8 +564,14 @@ final class PopUpAnimationController {
             int boundWidth, int boundHeight,
             float startWinScale, float endWinScale,
             Rect displayBound, boolean isLandscape, TaskWindowSurfaceInfo info) {
+        cancelAnimation();
         final ValueAnimator windowScaleAnimator = ValueAnimator.ofFloat(0.0f, 1.0f);
         windowScaleAnimator.addUpdateListener(animation -> {
+            synchronized (mLock) {
+                if (mIsCancelling) {
+                    return;
+                }
+            }
             final float progress = (float) animation.getAnimatedValue();
             final float currentScale = startWinScale + (endWinScale - startWinScale) * progress;
             final int x = (int) (startPos.x + (endPos.x - startPos.x) * progress);
@@ -586,20 +586,26 @@ final class PopUpAnimationController {
             @Override
             public void onAnimationStart(Animator animation) {
                 PopUpViewLogger.d(TAG, "playResizeAnimation: onAnimationStart");
-                mIsAnimating = true;
+                synchronized (mLock) {
+                    mIsAnimating = true;
+                }
             }
 
             @Override
             public void onAnimationEnd(Animator animation) {
                 PopUpViewLogger.d(TAG, "playResizeAnimation: onAnimationEnd");
-                if (mIsAnimating) {
+                final boolean shouldFinish;
+                synchronized (mLock) {
+                    shouldFinish = mIsAnimating && !mIsCancelling;
+                    mIsAnimating = false;
+                }
+                if (shouldFinish) {
                     final float factor = info.getWindowSurfaceScaleFactor();
                     if (factor > 0f) {
                         info.setWindowSurfaceScaleDrag(
                                 endWinScale / factor, displayBound, isLandscape);
                     }
                     doWindowTransition(endPos.x, endPos.y, endWinScale, boundWidth, boundHeight);
-                    mIsAnimating = false;
                 }
             }
         });
@@ -674,17 +680,15 @@ final class PopUpAnimationController {
                     final int boundHeight;
                     final float windowScale;
                     synchronized (mLock) {
-                        synchronized (mCancelLock) {
-                            if (mIsCancelling) {
-                                return;
-                            }
-                            x = (int) mValueHolderX.getValue();
-                            y = (int) mValueHolderY.getValue();
-                            boundWidth = mBoundWidth;
-                            boundHeight = mBoundHeight;
-                            windowScale = mWindowScale;
-                            setTaskPosition(x, y, windowScale, boundWidth, boundHeight);
+                        if (mIsCancelling) {
+                            return;
                         }
+                        x = (int) mValueHolderX.getValue();
+                        y = (int) mValueHolderY.getValue();
+                        boundWidth = mBoundWidth;
+                        boundHeight = mBoundHeight;
+                        windowScale = mWindowScale;
+                        setTaskPosition(x, y, windowScale, boundWidth, boundHeight);
                         scheduleApplyTransaction();
                     }
                     PinnedWindowOverlayController.getInstance().updateOverlayPosition(
@@ -703,24 +707,24 @@ final class PopUpAnimationController {
                         final int x = mEndPos.x;
                         final int y = mEndPos.y;
                         PopUpViewLogger.d(TAG, "SpringAnimation: onAnimationEnd");
-                        synchronized (mCancelLock) {
-                            if (!mIsCancelling && !canceled) {
-                                setTaskPosition(x, y, mWindowScale, mBoundWidth, mBoundHeight);
-                            }
+                        final boolean shouldUpdateOverlay = !mIsCancelling && !canceled;
+                        if (shouldUpdateOverlay) {
+                            setTaskPosition(x, y, mWindowScale, mBoundWidth, mBoundHeight);
                         }
                         if (!canceled && mFrameTransaction != null) {
                             mFrameTransaction.apply();
                         }
                         final OnAnimationEndCallback cb = mCallback;
                         mIsAnimating = false;
-                        if (!mIsCancelling && !canceled && cb != null) {
+                        if (shouldUpdateOverlay && cb != null) {
                             mBridge.getAnimationHandler().post(cb::onAnimationEnded);
                         }
+                        if (!shouldUpdateOverlay) {
+                            return;
+                        }
                     }
-                    if (!mIsCancelling && !canceled) {
-                        PinnedWindowOverlayController.getInstance().updateOverlayPosition(
-                                mEndPos.x, mEndPos.y, mBoundWidth, mBoundHeight, mWindowScale);
-                    }
+                    PinnedWindowOverlayController.getInstance().updateOverlayPosition(
+                            mEndPos.x, mEndPos.y, mBoundWidth, mBoundHeight, mWindowScale);
                 });
         springAnimation.start();
         return springAnimation;
@@ -748,32 +752,39 @@ final class PopUpAnimationController {
 
     boolean isAnimating() {
         synchronized (mLock) {
-            if (mIsAnimating || mIsCancelling) {
-                return true;
-            }
-            if (mSpringAnimationX != null && mSpringAnimationX.isRunning()) {
-                return true;
-            }
-            if (mSpringAnimationY != null && mSpringAnimationY.isRunning()) {
-                return true;
-            }
-            if (mWindowExitAnimator != null && mWindowExitAnimator.isRunning()) {
-                return true;
-            }
-            if (mToggleResizeAnimator != null && mToggleResizeAnimator.isRunning()) {
-                return true;
-            }
-            if (mCrossOverAnimator != null && mCrossOverAnimator.isRunning()) {
-                return true;
-            }
-            if (mDockAnimator != null && mDockAnimator.isRunning()) {
-                return true;
-            }
-            if (mRotationReflowAnimator != null && mRotationReflowAnimator.isRunning()) {
-                return true;
-            }
-            return false;
+            return isAnimatingLocked();
         }
+    }
+
+    private boolean isAnimatingLocked() {
+        if (mIsAnimating || mIsCancelling) {
+            return true;
+        }
+        if (mSpringAnimationX != null && mSpringAnimationX.isRunning()) {
+            return true;
+        }
+        if (mSpringAnimationY != null && mSpringAnimationY.isRunning()) {
+            return true;
+        }
+        if (mWindowExitAnimator != null && mWindowExitAnimator.isRunning()) {
+            return true;
+        }
+        if (mToggleResizeAnimator != null && mToggleResizeAnimator.isRunning()) {
+            return true;
+        }
+        if (mCrossOverAnimator != null && mCrossOverAnimator.isRunning()) {
+            return true;
+        }
+        if (mDockAnimator != null && mDockAnimator.isRunning()) {
+            return true;
+        }
+        if (mResizeAnimator != null && mResizeAnimator.isRunning()) {
+            return true;
+        }
+        if (mRotationReflowAnimator != null && mRotationReflowAnimator.isRunning()) {
+            return true;
+        }
+        return false;
     }
 
     void playDockAnimation(int startX, int startY, int endX, int endY,
@@ -790,17 +801,15 @@ final class PopUpAnimationController {
                 final int cropW = (int) (startCropW + (endCropW - startCropW) * easeProgress);
                 final int cropH = (int) (startCropH + (endCropH - startCropH) * easeProgress);
                 final float alpha = startAlpha + (endAlpha - startAlpha) * easeProgress;
-                synchronized (mCancelLock) {
-                    if (!mIsCancelling && task != null && mFrameTransaction != null) {
-                        final SurfaceControl leash = mBridge.getSurfaceControl(task);
-                        if (leash != null && leash.isValid()) {
-                            mFrameTransaction.setPosition(leash, x, y)
-                                    .setWindowCrop(leash, cropW, cropH)
-                                    .setScale(leash, scale, scale)
-                                    .setAlpha(leash, alpha)
-                                    .setCornerRadius(leash, 0)
-                                    .show(leash);
-                        }
+                if (!mIsCancelling && task != null && mFrameTransaction != null) {
+                    final SurfaceControl leash = mBridge.getSurfaceControl(task);
+                    if (leash != null && leash.isValid()) {
+                        mFrameTransaction.setPosition(leash, x, y)
+                                .setWindowCrop(leash, cropW, cropH)
+                                .setScale(leash, scale, scale)
+                                .setAlpha(leash, alpha)
+                                .setCornerRadius(leash, 0)
+                                .show(leash);
                     }
                 }
                 scheduleApplyTransaction();
@@ -809,7 +818,7 @@ final class PopUpAnimationController {
         mDockAnimator.addListener(new AnimatorListenerAdapter() {
             @Override
             public void onAnimationEnd(Animator animation) {
-                synchronized (mCancelLock) {
+                synchronized (mLock) {
                     if (!mIsCancelling && task != null && mFrameTransaction != null) {
                         final SurfaceControl leash = mBridge.getSurfaceControl(task);
                         if (leash != null && leash.isValid()) {
@@ -821,9 +830,7 @@ final class PopUpAnimationController {
                                     .show(leash);
                         }
                     }
-                }
-                scheduleApplyTransaction();
-                synchronized (mLock) {
+                    scheduleApplyTransaction();
                     mIsAnimating = false;
                 }
             }
@@ -853,17 +860,15 @@ final class PopUpAnimationController {
                 final int cropW = (int) (startCropW + (endCropW - startCropW) * easeProgress);
                 final int cropH = (int) (startCropH + (endCropH - startCropH) * easeProgress);
                 final float alpha = startAlpha + (endAlpha - startAlpha) * easeProgress;
-                synchronized (mCancelLock) {
-                    if (!mIsCancelling && task != null && mFrameTransaction != null) {
-                        final SurfaceControl leash = mBridge.getSurfaceControl(task);
-                        if (leash != null && leash.isValid()) {
-                            mFrameTransaction.setPosition(leash, x, y)
-                                    .setWindowCrop(leash, cropW, cropH)
-                                    .setScale(leash, scale, scale)
-                                    .setAlpha(leash, alpha)
-                                    .setCornerRadius(leash, cornerRadius * easeProgress)
-                                    .show(leash);
-                        }
+                if (!mIsCancelling && task != null && mFrameTransaction != null) {
+                    final SurfaceControl leash = mBridge.getSurfaceControl(task);
+                    if (leash != null && leash.isValid()) {
+                        mFrameTransaction.setPosition(leash, x, y)
+                                .setWindowCrop(leash, cropW, cropH)
+                                .setScale(leash, scale, scale)
+                                .setAlpha(leash, alpha)
+                                .setCornerRadius(leash, cornerRadius * easeProgress)
+                                .show(leash);
                     }
                 }
                 scheduleApplyTransaction();
@@ -872,7 +877,7 @@ final class PopUpAnimationController {
         mDockAnimator.addListener(new AnimatorListenerAdapter() {
             @Override
             public void onAnimationEnd(Animator animation) {
-                synchronized (mCancelLock) {
+                synchronized (mLock) {
                     if (!mIsCancelling && task != null && mFrameTransaction != null) {
                         final SurfaceControl leash = mBridge.getSurfaceControl(task);
                         if (leash != null && leash.isValid()) {
@@ -884,9 +889,7 @@ final class PopUpAnimationController {
                                     .show(leash);
                         }
                     }
-                }
-                scheduleApplyTransaction();
-                synchronized (mLock) {
+                    scheduleApplyTransaction();
                     mIsAnimating = false;
                 }
             }
@@ -902,32 +905,31 @@ final class PopUpAnimationController {
     }
 
     boolean cancelAnimation() {
-        if (isAnimating()) {
-            synchronized (mLock) {
-                mIsAnimating = false;
-                synchronized (mCancelLock) {
-                    mIsCancelling = true;
-                }
-                if (mChoreographer != null) {
-                    mChoreographer.postFrameCallback(mFrameCancelCallback);
-                }
+        synchronized (mLock) {
+            if (!isAnimatingLocked()) {
+                return false;
+            }
+            mIsAnimating = false;
+            mIsCancelling = true;
+            if (mChoreographer != null) {
+                mChoreographer.postFrameCallback(mFrameCancelCallback);
             }
             return true;
         }
-        return false;
     }
 
     private void doWindowTransition(int x, int y, float scale, int boundWidth, int boundHeight) {
         final SurfaceControl leash = mBridge.getSurfaceControl(mTask);
-        final SurfaceControl.Transaction syncT = mBridge.getSyncTransaction(mTask);
-        if (leash != null && leash.isValid() && syncT != null) {
+        if (leash != null && leash.isValid()) {
             final float cornerRadius = getTaskCornerRadius();
-            syncT.setPosition(leash, x, y)
-                    .setWindowCrop(leash, boundWidth, boundHeight)
-                    .setScale(leash, scale, scale)
-                    .setCornerRadius(leash, cornerRadius)
-                    .show(leash)
-                    .apply();
+            try (SurfaceControl.Transaction t = mBridge.createTransaction()) {
+                t.setPosition(leash, x, y)
+                        .setWindowCrop(leash, boundWidth, boundHeight)
+                        .setScale(leash, scale, scale)
+                        .setCornerRadius(leash, cornerRadius)
+                        .show(leash)
+                        .apply();
+            }
         }
     }
 }

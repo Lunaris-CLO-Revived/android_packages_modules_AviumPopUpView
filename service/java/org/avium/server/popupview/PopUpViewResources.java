@@ -28,7 +28,7 @@ final class PopUpViewResources {
     private static volatile PopUpViewResources sInstance;
 
     private final Context mHostContext;
-    @Nullable private Context mResContext;
+    @Nullable private volatile Context mResContext;
 
     private PopUpViewResources(@NonNull Context hostContext) {
         mHostContext = hostContext;
@@ -50,7 +50,10 @@ final class PopUpViewResources {
         return sInstance;
     }
 
-    private void refreshResContext() {
+    private synchronized void refreshResContext() {
+        if (mResContext != null) {
+            return;
+        }
         try {
             mResContext = mHostContext.createPackageContext(
                     PopUpViewConstants.RES_PACKAGE_NAME, 0);
@@ -62,10 +65,12 @@ final class PopUpViewResources {
 
     @Nullable
     Context getResContext() {
-        if (mResContext == null) {
+        Context ctx = mResContext;
+        if (ctx == null) {
             refreshResContext();
+            ctx = mResContext;
         }
-        return mResContext;
+        return ctx;
     }
 
     @NonNull
@@ -180,7 +185,7 @@ final class PopUpViewResources {
     }
 
     int getPinnedWindowCornerRadius() {
-        return getDimenPx("pinned_window_corner_radius", 28f);
+        return getDimenPx("pinned_window_corner_radius", 50f);
     }
 
     int getPinnedWindowDismissHeight() {
@@ -189,12 +194,12 @@ final class PopUpViewResources {
 
     int getDefaultSingleTapAction() {
         return getInteger("config_popUpView_defaultSingleTapAction",
-                PopUpViewConstants.TAP_ACTION_EXIT);
+                PopUpViewConstants.TAP_ACTION_PIN_WINDOW);
     }
 
     int getDefaultDoubleTapAction() {
         return getInteger("config_popUpView_defaultDoubleTapAction",
-                PopUpViewConstants.TAP_ACTION_NOTHING);
+                PopUpViewConstants.TAP_ACTION_EXIT);
     }
 
     @NonNull

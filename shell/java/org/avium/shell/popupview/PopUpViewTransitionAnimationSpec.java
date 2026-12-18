@@ -316,8 +316,9 @@ final class PopUpViewTransitionAnimationSpec {
 
                 final float startRadius = liveStart != null
                         ? liveStart.cornerRadius
-                        : change.mPopUpView.mStartCornerRadius;
-                final float endRadius = change.mPopUpView.mEndCornerRadius > 0f
+                        : (change.mPopUpView != null ? change.mPopUpView.mStartCornerRadius : 0f);
+                final float endRadius = (change.mPopUpView != null
+                        && change.mPopUpView.mEndCornerRadius > 0f)
                         ? change.mPopUpView.mEndCornerRadius
                         : displayCornerRadius;
                 final long radiusDuration = scaledDuration(CHANGE_ANIMATION_DURATION);
@@ -333,7 +334,8 @@ final class PopUpViewTransitionAnimationSpec {
     private Animation[] createChangeBoundsAnimations(
             @NonNull TransitionInfo.Change change, @NonNull Rect unionRect) {
         final Rect endAbsBounds = change.getEndAbsBounds();
-        final Rect startDragBounds = change.mPopUpView.mStartDragBounds.isEmpty()
+        final Rect startDragBounds = (change.mPopUpView == null
+                || change.mPopUpView.mStartDragBounds.isEmpty())
                 ? change.getStartAbsBounds()
                 : change.mPopUpView.mStartDragBounds;
 

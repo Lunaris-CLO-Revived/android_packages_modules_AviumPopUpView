@@ -241,10 +241,12 @@ final class PinnedWindowOverlayController {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (mDragging) {
+                    boolean dismissed = false;
                     if (actionMasked == MotionEvent.ACTION_UP && mBridge != null) {
                         final IWindow window = getIWindow();
                         if (window != null) {
                             if (mIsInRemoveBound) {
+                                dismissed = true;
                                 hideDismissView(true);
                                 moveActivityTaskToBack();
                             } else {
@@ -253,7 +255,9 @@ final class PinnedWindowOverlayController {
                         }
                     }
                     mDragging = false;
-                    hideDismissView(false);
+                    if (!dismissed) {
+                        hideDismissView(false);
+                    }
                 }
                 mCheckForDragging = false;
                 mIsInRemoveBound = false;
@@ -275,10 +279,14 @@ final class PinnedWindowOverlayController {
                     updateMovingTask(event.getRawX(), event.getRawY());
                     checkRemoveBound(event.getRawY());
                 }
-                if (mTask != null && mBridge != null
-                        && WindowConfiguration.isPinnedExtWindowMode(mBridge.getWindowingMode(mTask))
-                        && mBridge.hasSurfaceAnimationLeash(mTask)) {
-                    mBridge.cancelAnimation(mTask);
+                if (mTask != null && mBridge != null) {
+                    synchronized (mBridge.getGlobalLock()) {
+                        if (WindowConfiguration.isPinnedExtWindowMode(
+                                mBridge.getWindowingMode(mTask))
+                                && mBridge.hasSurfaceAnimationLeash(mTask)) {
+                            mBridge.cancelAnimation(mTask);
+                        }
+                    }
                 }
                 return true;
 
@@ -396,6 +404,9 @@ final class PinnedWindowOverlayController {
         if (mTaskWindowSurfaceInfo == null || mParams == null) {
             return;
         }
+        if (mView != null) {
+            mView.setTask(mTask);
+        }
         final Rect taskBound = mTaskWindowSurfaceInfo.getTaskWindowSurfaceBounds();
         if (mView != null && mView.isAttachedToWindow() && !mBound.equals(taskBound)
                 && mWindowManager != null) {
@@ -457,6 +468,8 @@ final class PinnedWindowOverlayController {
         mParams.y = position.top;
         mParams.width = newWidth;
         mParams.height = newHeight;
+        mBound.set(position.left, position.top,
+                position.left + newWidth, position.top + newHeight);
         try {
             mWindowManager.updateViewLayout(mView, mParams);
         } catch (Exception e) {
@@ -477,15 +490,21 @@ final class PinnedWindowOverlayController {
 
     private void exitPinnedWindowingMode() {
         if (mTask != null && mBridge != null) {
-            PopUpWindowController.getInstance().exitPinnedWindowingMode(
-                    mBridge.getTopVisibleAppMainWindow(mTask));
+            final Object mainWin;
+            synchronized (mBridge.getGlobalLock()) {
+                mainWin = mBridge.getTopVisibleAppMainWindow(mTask);
+            }
+            PopUpWindowController.getInstance().exitPinnedWindowingMode(mainWin);
         }
     }
 
     private void enterMiniWindowingMode() {
         if (mTask != null && mBridge != null) {
-            PopUpWindowController.getInstance().enterMiniWindowingModeFromPinned(
-                    mBridge.getTopVisibleAppMainWindow(mTask));
+            final Object mainWin;
+            synchronized (mBridge.getGlobalLock()) {
+                mainWin = mBridge.getTopVisibleAppMainWindow(mTask);
+            }
+            PopUpWindowController.getInstance().enterMiniWindowingModeFromPinned(mainWin);
         }
     }
 
@@ -541,10 +560,6 @@ final class PinnedWindowOverlayController {
     private void hideDismissViewInternal(boolean isDismiss) {
         if (mDismissView != null) {
             mDismissView.hideOnScreen(isDismiss);
-            if (isDismiss) {
-                mDismissView.reset();
-                mDismissView = null;
-            }
         }
     }
 

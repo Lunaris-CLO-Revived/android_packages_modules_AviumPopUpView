@@ -857,14 +857,15 @@ final class PopUpWindowController {
                         final float realScale = surfaceInfo.getWindowSurfaceRealScale();
                         PopUpViewLogger.d(TAG, "Force update mini window surface: pos=" + windowPos
                                 + " scale=" + realScale + " bounds=" + bounds);
-                        mBridge.createTransaction()
-                                .setPosition(sc, windowPos.x, windowPos.y)
-                                .setWindowCrop(sc, bounds.width(), bounds.height())
-                                .setScale(sc, realScale, realScale)
-                                .setCornerRadius(sc, surfaceInfo.getCornerRadius())
-                                .setAlpha(sc, 1.0f)
-                                .show(sc)
-                                .apply();
+                        try (SurfaceControl.Transaction t = mBridge.createTransaction()) {
+                            t.setPosition(sc, windowPos.x, windowPos.y)
+                                    .setWindowCrop(sc, bounds.width(), bounds.height())
+                                    .setScale(sc, realScale, realScale)
+                                    .setCornerRadius(sc, surfaceInfo.getCornerRadius())
+                                    .setAlpha(sc, 1.0f)
+                                    .show(sc)
+                                    .apply();
+                        }
                     }
                 }
             } else if (WindowConfiguration.isPinnedExtWindowMode(windowingMode)) {
@@ -1080,10 +1081,6 @@ final class PopUpWindowController {
         for (int i = 0; i < out.getChanges().size(); i++) {
             final Change change = out.getChanges().get(i);
             change.addPopUpViewFlags(FLAG_EXIT_POP_UP_VIEW_DISPLAY_ROTATION);
-        }
-        for (int i = 0; i < sortedTargetChangeInfos.size(); i++) {
-            mBridge.addChangeInfoReadyFlag(
-                    sortedTargetChangeInfos.get(i), FLAG_EXIT_POP_UP_VIEW_DISPLAY_ROTATION);
         }
     }
 

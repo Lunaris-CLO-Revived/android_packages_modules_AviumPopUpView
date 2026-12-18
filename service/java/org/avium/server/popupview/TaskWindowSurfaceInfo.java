@@ -485,7 +485,9 @@ final class TaskWindowSurfaceInfo {
         if (isPopUpWindow || isPrevPopUpWindow) {
             final SurfaceControl sc = mBridge.getSurfaceControl(mTask);
             if (sc != null && sc.isValid()) {
-                mBridge.createTransaction().setTrustedOverlay(sc, isPopUpWindow).apply();
+                try (SurfaceControl.Transaction t = mBridge.createTransaction()) {
+                    t.setTrustedOverlay(sc, isPopUpWindow).apply();
+                }
             }
             updateDensityIfNeed(isPrevPopUpWindow && !isPopUpWindow);
         }
@@ -591,10 +593,19 @@ final class TaskWindowSurfaceInfo {
             final float endScale = getWindowSurfaceRealScale();
             mCornerRadius = mMiniWindowCornerRadius;
 
-            mPopUpAnimationController.playRotationReflowAnimation(
-                    startPos, endPos, startScale, endScale, startRadius, mCornerRadius,
-                    taskBounds.width(), taskBounds.height(), false,
-                    () -> DimmerWindow.getInstance().onResizeChanged());
+            mLastSurfaceX = endPos.x;
+            mLastSurfaceY = endPos.y;
+            mLastSurfaceScale = endScale;
+            if (mBridge.isTransitionControllerCollecting()
+                    || mBridge.isTransitionControllerPlaying()) {
+                mPopUpAnimationController.cancelAnimation();
+                DimmerWindow.getInstance().onResizeChanged();
+            } else {
+                mPopUpAnimationController.playRotationReflowAnimation(
+                        startPos, endPos, startScale, endScale, startRadius, mCornerRadius,
+                        taskBounds.width(), taskBounds.height(), false,
+                        () -> DimmerWindow.getInstance().onResizeChanged());
+            }
         } else if (WindowConfiguration.isPinnedExtWindowMode(curMode)) {
             if (mIsDockedToEdge) {
                 updateDockedPositionAfterRotation(displayBound);
@@ -634,10 +645,18 @@ final class TaskWindowSurfaceInfo {
                 mLastSurfaceHeight = contentBounds.height();
                 mLastSurfaceScale = realScale;
 
-                mPopUpAnimationController.playRotationReflowAnimation(
-                        startPos, endPos, startScale, realScale,
-                        startRadius, mCornerRadius,
-                        contentBounds.width(), contentBounds.height(), true, null);
+                if (mBridge.isTransitionControllerCollecting()
+                        || mBridge.isTransitionControllerPlaying()) {
+                    mPopUpAnimationController.cancelAnimation();
+                    PinnedWindowOverlayController.getInstance().updateOverlayPosition(
+                            endPos.x, endPos.y,
+                            contentBounds.width(), contentBounds.height(), realScale);
+                } else {
+                    mPopUpAnimationController.playRotationReflowAnimation(
+                            startPos, endPos, startScale, realScale,
+                            startRadius, mCornerRadius,
+                            contentBounds.width(), contentBounds.height(), true, null);
+                }
             }
         }
     }
@@ -667,13 +686,14 @@ final class TaskWindowSurfaceInfo {
             final int cropWidth = Math.max(1, (int) (visibleWidth / realScale));
             final int cropHeight = Math.max(1, (int) (mOriginalBoundsBeforeDock.height() * 0.5f));
 
-            mBridge.createTransaction()
-                    .setPosition(sc, overlayX, overlayY)
-                    .setWindowCrop(sc, cropWidth, cropHeight)
-                    .setScale(sc, realScale, realScale)
-                    .setCornerRadius(sc, 0f)
-                    .setAlpha(sc, DOCKED_ALPHA)
-                    .apply();
+            try (SurfaceControl.Transaction t = mBridge.createTransaction()) {
+                t.setPosition(sc, overlayX, overlayY)
+                        .setWindowCrop(sc, cropWidth, cropHeight)
+                        .setScale(sc, realScale, realScale)
+                        .setCornerRadius(sc, 0f)
+                        .setAlpha(sc, DOCKED_ALPHA)
+                        .apply();
+            }
         }
     }
 
@@ -1069,10 +1089,11 @@ final class TaskWindowSurfaceInfo {
 
         final SurfaceControl sc = mBridge.getSurfaceControl(mTask);
         if (sc != null && sc.isValid()) {
-            mBridge.createTransaction()
-                    .setPosition(sc, newLeft, newTop)
-                    .setScale(sc, scale, scale)
-                    .apply();
+            try (SurfaceControl.Transaction t = mBridge.createTransaction()) {
+                t.setPosition(sc, newLeft, newTop)
+                        .setScale(sc, scale, scale)
+                        .apply();
+            }
         }
         final Rect contentBounds = new Rect();
         if (isPinned) {
@@ -1305,9 +1326,10 @@ final class TaskWindowSurfaceInfo {
         }
         final SurfaceControl sc = mBridge.getSurfaceControl(mTask);
         if (sc != null && sc.isValid()) {
-            mBridge.createTransaction()
-                    .setPosition(sc, mDragStartLeft, mDragStartTop)
-                    .apply();
+            try (SurfaceControl.Transaction t = mBridge.createTransaction()) {
+                t.setPosition(sc, mDragStartLeft, mDragStartTop)
+                        .apply();
+            }
         }
         PopUpViewLogger.d(TAG, "cancelMoving: restored to start position");
     }

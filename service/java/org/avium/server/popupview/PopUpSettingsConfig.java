@@ -103,10 +103,10 @@ final class PopUpSettingsConfig {
         final PopUpViewResources res = PopUpViewResources.get();
         final int defaultSingle = res != null
                 ? res.getDefaultSingleTapAction()
-                : PopUpViewConstants.TAP_ACTION_EXIT;
+                : PopUpViewConstants.TAP_ACTION_PIN_WINDOW;
         final int defaultDouble = res != null
                 ? res.getDefaultDoubleTapAction()
-                : PopUpViewConstants.TAP_ACTION_NOTHING;
+                : PopUpViewConstants.TAP_ACTION_EXIT;
 
         mSingleTapAction = Settings.System.getIntForUser(
                 mContext.getContentResolver(),
@@ -118,6 +118,8 @@ final class PopUpSettingsConfig {
                 SETTING_DOUBLE_TAP_ACTION,
                 defaultDouble,
                 UserHandle.USER_CURRENT);
+        DimmerWindow.getInstance().setSingleTapOnly(
+                mDoubleTapAction == PopUpViewConstants.TAP_ACTION_NOTHING);
     }
 
     void updateAll() {
