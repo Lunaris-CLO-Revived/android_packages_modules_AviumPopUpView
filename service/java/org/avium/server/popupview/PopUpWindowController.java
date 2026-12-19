@@ -608,23 +608,34 @@ final class PopUpWindowController {
             @NonNull Object task,
             @NonNull Object rootTask,
             @Nullable TaskWindowSurfaceInfo info) {
+        final Object dc = mBridge.getDisplayContent(rootTask);
+        final Rect displayBound = new Rect();
+        if (dc != null) {
+            mBridge.getDisplayBounds(dc, displayBound);
+        }
+        final int dpi = info != null ? info.getDisplayDensityDpi()
+                : WindowResizingAlgorithm.DEFAULT_DENSITY_DPI;
+        final Object topActivity = mBridge.getTopRunningActivityForTask(rootTask);
+        final int reqOrientation = topActivity != null
+                ? mBridge.getRequestedConfigurationOrientation(topActivity)
+                : Configuration.ORIENTATION_UNDEFINED;
+
         final Rect targetBounds = new Rect();
         mBridge.getBounds(rootTask, targetBounds);
-        WindowResizingAlgorithm.getPopUpViewDefaultBounds(targetBounds);
-        if (mBridge.isRootTask(rootTask)
+        WindowResizingAlgorithm.getPopUpViewDefaultBounds(
+                targetBounds, displayBound, dpi, reqOrientation);
+        if (!WindowResizingAlgorithm.isLargeScreen(displayBound, dpi)
+                && mBridge.isRootTask(rootTask)
                 && mBridge.getWindowingMode(rootTask) == WINDOWING_MODE_FULLSCREEN
-                && !targetBounds.isEmpty()) {
-            final Object topActivity = mBridge.getTopRunningActivityForTask(rootTask);
-            if (topActivity != null) {
-                final int orientation = mBridge.getRequestedConfigurationOrientation(topActivity);
-                if ((orientation == ORIENTATION_LANDSCAPE
-                                && targetBounds.width() < targetBounds.height())
-                        || (orientation == ORIENTATION_PORTRAIT
-                                && targetBounds.width() > targetBounds.height())) {
-                    targetBounds.set(targetBounds.left, targetBounds.top,
-                            targetBounds.left + targetBounds.height(),
-                            targetBounds.top + targetBounds.width());
-                }
+                && !targetBounds.isEmpty()
+                && topActivity != null) {
+            if ((reqOrientation == ORIENTATION_LANDSCAPE
+                            && targetBounds.width() < targetBounds.height())
+                    || (reqOrientation == ORIENTATION_PORTRAIT
+                            && targetBounds.width() > targetBounds.height())) {
+                targetBounds.set(targetBounds.left, targetBounds.top,
+                        targetBounds.left + targetBounds.height(),
+                        targetBounds.top + targetBounds.width());
             }
         }
 
@@ -641,10 +652,6 @@ final class PopUpWindowController {
         final Configuration cfg = mBridge.getConfiguration(rootTask);
         final int orientation =
                 cfg != null ? cfg.orientation : Configuration.ORIENTATION_PORTRAIT;
-        info.setWindowSurfaceScale(WindowResizingAlgorithm.getDefaultPinnedWindowScale(
-                orientation, info.isPinnedWindowSmall()));
-        final Rect displayBound = new Rect();
-        mBridge.getDisplayBounds(mBridge.getDisplayContent(rootTask), displayBound);
         if (displayBound.isEmpty()) {
             return;
         }
@@ -653,13 +660,15 @@ final class PopUpWindowController {
         if (appliedBounds.isEmpty()) {
             appliedBounds.set(targetBounds);
         }
+        info.setWindowSurfaceScale(WindowResizingAlgorithm.getDefaultPinnedWindowScale(
+                orientation, info.isPinnedWindowSmall(), displayBound, appliedBounds, dpi));
         info.updatePinnedSurfaceScaleFactor(appliedBounds, displayBound);
         final Point pos = new Point();
         WindowResizingAlgorithm.getCenterByBoundaryGap(
                 appliedBounds, displayBound, info.getWindowBoundaryGap(),
                 info.getPinnedWindowVerticalPosRatio(displayBound),
                 info.getWindowCenterPosition(),
-                info.getWindowSurfaceRealScale(), pos);
+                info.getWindowSurfaceRealScale(), dpi, pos);
         info.setWindowCenterPosition(pos);
         info.invalidateSurfaceCache("pinned-entry-configured");
     }
@@ -833,8 +842,20 @@ final class PopUpWindowController {
                     surfaceInfo.resetWindowBoundaryGapToOrigin();
                 }
             }
+            final Object dcForBounds = mBridge.getDisplayContent(rootTask);
+            final Rect displayBoundForSize = new Rect();
+            if (dcForBounds != null) {
+                mBridge.getDisplayBounds(dcForBounds, displayBoundForSize);
+            }
+            final int boundsDpi = surfaceInfo != null ? surfaceInfo.getDisplayDensityDpi()
+                    : WindowResizingAlgorithm.DEFAULT_DENSITY_DPI;
+            final Object topActForBounds = mBridge.getTopRunningActivityForTask(rootTask);
+            final int reqOriForBounds = topActForBounds != null
+                    ? mBridge.getRequestedConfigurationOrientation(topActForBounds)
+                    : Configuration.ORIENTATION_UNDEFINED;
             mBridge.getBounds(rootTask, bounds);
-            WindowResizingAlgorithm.getPopUpViewDefaultBounds(bounds);
+            WindowResizingAlgorithm.getPopUpViewDefaultBounds(
+                    bounds, displayBoundForSize, boundsDpi, reqOriForBounds);
             mBridge.setAlwaysOnTop(rootTask, true);
             mBridge.setBounds(rootTask, bounds);
 
@@ -852,7 +873,8 @@ final class PopUpWindowController {
                         final float scaleFactor =
                                 WindowResizingAlgorithm.getPositionAndScaleFactorForTask(
                                         bounds, displayBound, surfaceInfo.getWindowCenterPosition(),
-                                        surfaceInfo.getWindowSurfaceScale(), false, windowPos);
+                                        surfaceInfo.getWindowSurfaceScale(), false,
+                                        surfaceInfo.getDisplayDensityDpi(), windowPos);
                         surfaceInfo.setWindowSurfaceScaleFactor(scaleFactor);
                         final float realScale = surfaceInfo.getWindowSurfaceRealScale();
                         PopUpViewLogger.d(TAG, "Force update mini window surface: pos=" + windowPos
@@ -886,16 +908,19 @@ final class PopUpWindowController {
             @NonNull Object rootTask, @NonNull Object dc, @NonNull TaskWindowSurfaceInfo info) {
         final Rect displayBound = new Rect();
         mBridge.getDisplayBounds(dc, displayBound);
-        final int displayRotation = mBridge.getDisplayRotation(dc);
-        final boolean isLandscape = displayRotation == Surface.ROTATION_90
-                || displayRotation == Surface.ROTATION_270;
-        final Point pos = new Point(displayBound.centerX(), displayBound.centerY());
+        final Rect taskBounds = new Rect();
+        mBridge.getBounds(rootTask, taskBounds);
+        final int dpi = info.getDisplayDensityDpi();
         final Configuration cfg = mBridge.getConfiguration(rootTask);
         final int orientation =
                 cfg != null ? cfg.orientation : Configuration.ORIENTATION_PORTRAIT;
+        final float miniScale = WindowResizingAlgorithm.getDefaultMiniWindowScale(
+                orientation, displayBound, taskBounds, dpi);
+        final Point pos = new Point();
+        WindowResizingAlgorithm.getDefaultMiniWindowCenter(
+                displayBound, taskBounds, miniScale, dpi, null, pos);
         info.resetWindowBoundaryGap();
-        info.setWindowSurfaceScale(
-                WindowResizingAlgorithm.getDefaultMiniWindowScale(orientation, displayRotation));
+        info.setWindowSurfaceScale(miniScale);
         info.setWindowCenterPosition(pos);
     }
 
@@ -1121,6 +1146,12 @@ final class PopUpWindowController {
                 popUpState != null ? popUpState.getSurfaceInfo() : null;
         final InsetsSource newImeSource = new InsetsSource(imeSource);
         if (windowInfo != null) {
+            final Rect imeFrame = newImeSource.getFrame();
+            if (newImeSource.isVisible() && imeFrame != null && !imeFrame.isEmpty()) {
+                windowInfo.applyPadImeLiftIfNeeded(imeFrame.top);
+            } else if (!newImeSource.isVisible()) {
+                windowInfo.clearImeOffsetIfNeeded();
+            }
             final Rect displayFrame = new Rect();
             mBridge.getWindowDisplayFrame(target, displayFrame);
             final Rect displayRect = windowInfo.getTaskWindowSurfaceBounds();

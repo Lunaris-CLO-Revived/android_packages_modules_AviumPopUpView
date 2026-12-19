@@ -53,6 +53,7 @@ final class DimmerWindow {
     private static final long FADE_IN_ANIMATION_DELAY_MS = 0L;
     private static final long FADE_IN_ANIMATION_DURATION_MS = 260L;
     private static final int WIN_DIM_COLOR = Color.argb(102, 0, 0, 0);
+    private static final int WIN_DIM_COLOR_LARGE_SCREEN = Color.argb(36, 0, 0, 0);
 
     private final Context mUiContext = ActivityThread.currentActivityThread().getSystemUiContext();
     private final Handler mUiHandler = new Handler(UiThread.getHandler().getLooper());
@@ -119,7 +120,7 @@ final class DimmerWindow {
                                 return true;
                             }
                             PopUpViewLogger.d(TAG, "onSingleTapUp: event=" + event);
-                            if (!getEdgeBarBounds().contains(event.getX(), event.getY())) {
+                            if (!mEdgeBarHelper.isTouchInControls(event.getX(), event.getY())) {
                                 dispatchTapAction(
                                         PopUpSettingsConfig.getInstance().getSingleTapAction());
                             }
@@ -132,7 +133,7 @@ final class DimmerWindow {
                                 return true;
                             }
                             PopUpViewLogger.d(TAG, "onSingleTapConfirmed: event=" + event);
-                            if (!getEdgeBarBounds().contains(event.getX(), event.getY())) {
+                            if (!mEdgeBarHelper.isTouchInControls(event.getX(), event.getY())) {
                                 dispatchTapAction(
                                         PopUpSettingsConfig.getInstance().getSingleTapAction());
                             }
@@ -145,7 +146,7 @@ final class DimmerWindow {
                                 return true;
                             }
                             PopUpViewLogger.d(TAG, "onDoubleTap: event=" + event);
-                            if (!getEdgeBarBounds().contains(event.getX(), event.getY())) {
+                            if (!mEdgeBarHelper.isTouchInControls(event.getX(), event.getY())) {
                                 dispatchTapAction(
                                         PopUpSettingsConfig.getInstance().getDoubleTapAction());
                             }
@@ -333,7 +334,7 @@ final class DimmerWindow {
         mWindowParams.windowAnimations = 0;
 
         mDimView = new DimView(mUiContext);
-        mDimView.setBackgroundColor(WIN_DIM_COLOR);
+        mDimView.setBackgroundColor(resolveDimColor());
         mDimView.setAlpha(0.0f);
 
         try {
@@ -354,6 +355,7 @@ final class DimmerWindow {
         }
         try {
             if (show) {
+                mDimView.setBackgroundColor(resolveDimColor());
                 mFadeInAnimator.cancel();
                 mDimView.setAlpha(0.0f);
                 mFadeInAnimator.start();
@@ -367,6 +369,14 @@ final class DimmerWindow {
         } catch (Exception e) {
             PopUpViewLogger.e(TAG, "updateDimmerWin: failed to update dimmer window", e);
         }
+    }
+
+    private int resolveDimColor() {
+        final Configuration cfg = mUiContext != null
+                ? mUiContext.getResources().getConfiguration() : null;
+        final boolean largeScreen = cfg != null
+                && cfg.smallestScreenWidthDp >= WindowResizingAlgorithm.LARGE_SCREEN_MIN_SW_DP;
+        return largeScreen ? WIN_DIM_COLOR_LARGE_SCREEN : WIN_DIM_COLOR;
     }
 
     private WindowManager getWindowManager() {

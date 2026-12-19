@@ -691,8 +691,22 @@ final class PopUpAnimationController {
                         setTaskPosition(x, y, windowScale, boundWidth, boundHeight);
                         scheduleApplyTransaction();
                     }
-                    PinnedWindowOverlayController.getInstance().updateOverlayPosition(
-                            x, y, boundWidth, boundHeight, windowScale);
+                    if (mTask != null && mTask == DimmerWindow.getInstance().getTask()) {
+                        final Rect liveRect = new Rect(x, y,
+                                x + Math.round(boundWidth * windowScale),
+                                y + Math.round(boundHeight * windowScale));
+                        final Object dc = mBridge.getDisplayContent(mTask);
+                        final Rect displayBound = new Rect();
+                        if (dc != null) {
+                            mBridge.getDisplayBounds(dc, displayBound);
+                        }
+                        DimmerWindow.getInstance().onDragResizeChanged(
+                                windowScale, liveRect,
+                                WindowResizingAlgorithm.isDisplayLandscape(displayBound));
+                    } else {
+                        PinnedWindowOverlayController.getInstance().updateOverlayPosition(
+                                x, y, boundWidth, boundHeight, windowScale);
+                    }
                 })
                 .addEndListener((anim, canceled, val, vel) -> {
                     final boolean finished;
@@ -808,7 +822,7 @@ final class PopUpAnimationController {
                                 .setWindowCrop(leash, cropW, cropH)
                                 .setScale(leash, scale, scale)
                                 .setAlpha(leash, alpha)
-                                .setCornerRadius(leash, 0)
+                                .setCornerRadius(leash, 28f)
                                 .show(leash);
                     }
                 }
@@ -826,7 +840,7 @@ final class PopUpAnimationController {
                                     .setWindowCrop(leash, endCropW, endCropH)
                                     .setScale(leash, scale, scale)
                                     .setAlpha(leash, endAlpha)
-                                    .setCornerRadius(leash, 0)
+                                    .setCornerRadius(leash, 28f)
                                     .show(leash);
                         }
                     }

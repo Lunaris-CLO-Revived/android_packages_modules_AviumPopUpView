@@ -60,6 +60,7 @@ final class PinnedWindowOverlayController {
     private int mDragSlop;
     private boolean mCheckForDragging;
     private boolean mDragging = false;
+    private boolean mSuppressMouseRightClick = false;
     private boolean mIsTouchInWindow = false;
     private int mTouchDownX;
     private int mTouchDownY;
@@ -154,7 +155,12 @@ final class PinnedWindowOverlayController {
             mGestureDetector = new GestureDetector(mContext,
                     new GestureDetector.SimpleOnGestureListener() {
                         @Override
-                        public void onLongPress(MotionEvent event) {}
+                        public void onLongPress(MotionEvent event) {
+                            if (!mDragging && !mIsDockedToEdge && mView != null) {
+                                PopUpWindowController.getInstance().triggerVibrate();
+                                mView.toggleMenu();
+                            }
+                        }
 
                         @Override
                         public boolean onSingleTapConfirmed(MotionEvent event) {
@@ -199,6 +205,7 @@ final class PinnedWindowOverlayController {
         mTaskWindowSurfaceInfo = getTaskWindowSurfaceInfo();
         mBound.setEmpty();
         mIsDockedToEdge = false;
+        mSuppressMouseRightClick = false;
         updateWindowState(mTask != null);
     }
 
@@ -224,18 +231,37 @@ final class PinnedWindowOverlayController {
             return true;
         }
 
+        if (actionMasked == MotionEvent.ACTION_DOWN) {
+            final boolean isSecondaryMouseClick = fromMouse
+                    && ((event.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0
+                            || event.getActionButton() == MotionEvent.BUTTON_SECONDARY);
+            if (isSecondaryMouseClick) {
+                mSuppressMouseRightClick = true;
+                mCheckForDragging = false;
+                if (mView != null) {
+                    mView.toggleMenu();
+                }
+                return true;
+            }
+            mSuppressMouseRightClick = false;
+        } else if (mSuppressMouseRightClick && actionMasked != MotionEvent.ACTION_OUTSIDE) {
+            if (actionMasked == MotionEvent.ACTION_UP
+                    || actionMasked == MotionEvent.ACTION_CANCEL) {
+                mSuppressMouseRightClick = false;
+            }
+            return true;
+        }
+
         if (mGestureDetector != null) {
             mGestureDetector.onTouchEvent(event);
         }
 
         switch (actionMasked) {
             case MotionEvent.ACTION_DOWN:
-                if (!fromMouse) {
-                    PopUpViewLogger.d(TAG, "onTouchEvent: Down: " + event);
-                    mCheckForDragging = true;
-                    mTouchDownX = x;
-                    mTouchDownY = y;
-                }
+                PopUpViewLogger.d(TAG, "onTouchEvent: Down: " + event);
+                mCheckForDragging = true;
+                mTouchDownX = x;
+                mTouchDownY = y;
                 return true;
 
             case MotionEvent.ACTION_UP:
@@ -264,9 +290,12 @@ final class PinnedWindowOverlayController {
                 return true;
 
             case MotionEvent.ACTION_MOVE:
-                if (!mDragging && mCheckForDragging && (fromMouse || passedSlop(x, y))) {
+                if (!mDragging && mCheckForDragging && passedSlop(x, y)) {
                     mCheckForDragging = false;
                     mDragging = true;
+                    if (mView != null) {
+                        mView.hideMenu();
+                    }
                     if (mBridge != null && getIWindow() != null) {
                         startMovingTask(event.getRawX(), event.getRawY());
                     }
@@ -277,7 +306,7 @@ final class PinnedWindowOverlayController {
                 }
                 if (mDragging) {
                     updateMovingTask(event.getRawX(), event.getRawY());
-                    checkRemoveBound(event.getRawY());
+                    checkRemoveBound(event.getRawX(), event.getRawY());
                 }
                 if (mTask != null && mBridge != null) {
                     synchronized (mBridge.getGlobalLock()) {
@@ -563,9 +592,9 @@ final class PinnedWindowOverlayController {
         }
     }
 
-    private void checkRemoveBound(float y) {
+    private void checkRemoveBound(float x, float y) {
         if (mDismissView != null) {
-            final boolean inThreshold = mDismissView.isInRemoveThreshold(y);
+            final boolean inThreshold = mDismissView.isInRemoveThreshold(x, y);
             mDismissView.setButtonSelected(inThreshold);
             mIsInRemoveBound = inThreshold;
         }
