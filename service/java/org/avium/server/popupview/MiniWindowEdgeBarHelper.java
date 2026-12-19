@@ -17,7 +17,6 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.MotionEvent;
-import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -25,32 +24,38 @@ import android.view.ViewConfiguration;
 import com.android.server.wm.PopUpViewWmBridge;
 
 /**
- * Renders and handles drag-to-resize / drag-to-pin / drag-to-fullscreen gestures on the
- * Mini Window's bottom (portrait) or right-edge (landscape) pill bar.
+ * Renders and handles Mini Window chrome handles inside {@link DimmerWindow}:
+ * <ul>
+ *   <li>Bottom (or phone landscape side) resize pill: drag to resize, shrink to pin, or expand to
+ *       fullscreen. On large screens ({@code sw >= 600dp}), always placed cleanly at the bottom
+ *       and supports continuous free resizing without snapping back to a single default size.</li>
+ *   <li>Large-screen top drag pill ({@code sw >= 600dp}): drag to freely reposition the Mini
+ *       Window anywhere across the tablet workspace with magnetic left/right bezel snap.</li>
+ * </ul>
  */
 final class MiniWindowEdgeBarHelper {
 
     private static final String TAG = "MiniWindowEdgeBarHelper";
 
     private static final int EDGE_BAR_COLOR = Color.parseColor("#FFF0F2F2");
-
-    private static final float MINI_WINDOW_SCALE_EXIT_MAX =
-            WindowResizingAlgorithm.MINI_WINDOW_SCALE_EXIT_MAX;
-    private static final float MINI_WINDOW_SCALE_EXIT_MIN =
-            WindowResizingAlgorithm.MINI_WINDOW_SCALE_EXIT_MIN;
+    private static final int TOP_HANDLE_COLOR = Color.parseColor("#E6F0F2F2");
 
     private static final int DRAG_SCALE_TYPE_NONE = 0;
     private static final int DRAG_SCALE_TYPE_TO_PINNED = 1;
     private static final int DRAG_SCALE_TYPE_TO_FULL = 2;
 
     private static final float MIN_SCALE = 0.35f;
-    private static final float MAX_SCALE = 0.98f;
+    private static final float MAX_SCALE_PHONE = 0.98f;
+    private static final float MAX_SCALE_PAD = 1.25f;
 
     private final RectF mBarBounds = new RectF();
     private final RectF mBarTouchBounds = new RectF();
+    private final RectF mTopBarBounds = new RectF();
+    private final RectF mTopBarTouchBounds = new RectF();
 
     private PopUpViewWmBridge mBridge;
     private Paint mPaint;
+    private Paint mTopPaint;
     private Object mTask;
     private TaskWindowSurfaceInfo mTaskWindowSurfaceInfo;
     private View mView;
@@ -69,18 +74,21 @@ final class MiniWindowEdgeBarHelper {
     private Point mStartCenterPos = new Point();
     private float mStartX = 0f;
     private float mStartY = 0f;
-    private boolean mDragIsLandscape = false;
+    private boolean mDragUsesSideBar = false;
+    private boolean mDragIsLargeScreen = false;
     private boolean mDragActive = false;
+    private boolean mMoveDragActive = false;
+    private boolean mMoveScrolling = false;
     private float mCurrentScale = 1.0f;
 
     void init(PopUpViewWmBridge bridge) {
         mBridge = bridge;
     }
 
-    void onDragResizeChanged(float scale, Rect displayBound, boolean isLandscape) {
+    void onDragResizeChanged(float scale, Rect windowSurfaceBounds, boolean isLandscape) {
         if (mListening && mView != null) {
             mView.postOnAnimation(() -> {
-                updateBoundsOnDrag(scale, displayBound, isLandscape);
+                updateBoundsOnDrag(scale, windowSurfaceBounds, isLandscape);
                 mView.invalidate();
             });
         }
@@ -101,6 +109,9 @@ final class MiniWindowEdgeBarHelper {
             updateBounds();
         } else {
             mScrolling = false;
+            mMoveScrolling = false;
+            mDragActive = false;
+            mMoveDragActive = false;
             mListening = false;
         }
     }
@@ -118,34 +129,84 @@ final class MiniWindowEdgeBarHelper {
         if (!mBarBounds.isEmpty() && mPaint != null) {
             canvas.drawRoundRect(mBarBounds, mBarRadius, mBarRadius, mPaint);
         }
+        if (!mTopBarBounds.isEmpty() && mTopPaint != null) {
+            canvas.drawRoundRect(mTopBarBounds, mBarRadius, mBarRadius, mTopPaint);
+        }
     }
 
     boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
         return true;
     }
 
-    private boolean isDisplayLandscape() {
+    boolean isTouchInControls(float x, float y) {
+        return mBarTouchBounds.contains(x, y) || mTopBarTouchBounds.contains(x, y);
+    }
+
+    private Rect getCurrentDisplayBounds() {
+        final Rect displayBound = new Rect();
         if (mBridge != null && mTask != null) {
             final Object dc = mBridge.getDisplayContent(mTask);
             if (dc != null) {
-                final int rot = mBridge.getDisplayRotation(dc);
-                return rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270;
+                mBridge.getDisplayBounds(dc, displayBound);
             }
         }
-        return false;
+        return displayBound;
+    }
+
+    private int getCurrentDensityDpi() {
+        if (mTaskWindowSurfaceInfo != null) {
+            return mTaskWindowSurfaceInfo.getDisplayDensityDpi();
+        }
+        final Context ctx = getContext();
+        return ctx != null ? ctx.getResources().getDisplayMetrics().densityDpi
+                : WindowResizingAlgorithm.DEFAULT_DENSITY_DPI;
+    }
+
+    private boolean isLargeScreenNow(Rect displayBound) {
+        return WindowResizingAlgorithm.isLargeScreen(displayBound, getCurrentDensityDpi());
+    }
+
+    private boolean isDisplayLandscape(Rect displayBound) {
+        return WindowResizingAlgorithm.isDisplayLandscape(displayBound);
+    }
+
+    private float getDefaultScaleForTask(Rect displayBound) {
+        final Rect bounds = new Rect();
+        if (mBridge != null && mTask != null) {
+            mBridge.getBounds(mTask, bounds);
+        }
+        final Configuration cfg = mBridge != null && mTask != null
+                ? mBridge.getConfiguration(mTask) : null;
+        final int orientation = cfg != null ? cfg.orientation : Configuration.ORIENTATION_PORTRAIT;
+        return WindowResizingAlgorithm.getDefaultMiniWindowScale(
+                orientation, displayBound, bounds, getCurrentDensityDpi());
     }
 
     private void handleActionDown(MotionEvent event) {
-        if (!mBarTouchBounds.contains(event.getRawX(), event.getRawY())) {
+        final float rawX = event.getRawX();
+        final float rawY = event.getRawY();
+        if (!mTopBarTouchBounds.isEmpty() && mTopBarTouchBounds.contains(rawX, rawY)) {
+            mMoveDragActive = true;
+            mMoveScrolling = false;
             mDragActive = false;
+            mStartX = rawX;
+            mStartY = rawY;
+            return;
+        }
+        if (!mBarTouchBounds.contains(rawX, rawY)) {
+            mDragActive = false;
+            mMoveDragActive = false;
             mStartX = 0f;
             mStartY = 0f;
             return;
         }
         mDragActive = true;
-        mStartX = event.getRawX();
-        mStartY = event.getRawY();
-        mDragIsLandscape = isDisplayLandscape();
+        mMoveDragActive = false;
+        mStartX = rawX;
+        mStartY = rawY;
+        final Rect displayBound = getCurrentDisplayBounds();
+        mDragIsLargeScreen = isLargeScreenNow(displayBound);
+        mDragUsesSideBar = !mDragIsLargeScreen && isDisplayLandscape(displayBound);
         if (mTaskWindowSurfaceInfo != null) {
             mStartScale = mTaskWindowSurfaceInfo.getWindowSurfaceScale();
             mCurrentScale = mStartScale;
@@ -154,10 +215,26 @@ final class MiniWindowEdgeBarHelper {
     }
 
     private void handleActionMove(MotionEvent event) {
+        if (mMoveDragActive && mTask != null) {
+            final float dx = event.getRawX() - mStartX;
+            final float dy = event.getRawY() - mStartY;
+            if (!mMoveScrolling) {
+                if (Math.hypot(dx, dy) > mDragSlop) {
+                    mMoveScrolling = true;
+                    PopUpWindowController.getInstance().startMovingTask(
+                            mTask, mStartX, mStartY);
+                } else {
+                    return;
+                }
+            }
+            PopUpWindowController.getInstance().updateMovingTask(
+                    mTask, event.getRawX(), event.getRawY());
+            return;
+        }
         if (!mDragActive || mTaskWindowSurfaceInfo == null || mTask == null || mView == null) {
             return;
         }
-        final float dragDistance = mDragIsLandscape
+        final float dragDistance = mDragUsesSideBar
                 ? (event.getRawX() - mStartX)
                 : (event.getRawY() - mStartY);
         if (!mScrolling) {
@@ -168,21 +245,29 @@ final class MiniWindowEdgeBarHelper {
             }
         }
 
-        final float axisLength = mDragIsLandscape
-                ? mView.getContext().getResources().getDisplayMetrics().widthPixels
-                : mView.getContext().getResources().getDisplayMetrics().heightPixels;
+        final Rect displayBound = getCurrentDisplayBounds();
+        final float axisLength = mDragUsesSideBar
+                ? displayBound.width()
+                : displayBound.height();
         if (axisLength <= 0f) {
             return;
         }
 
+        final float maxScale = mDragIsLargeScreen ? MAX_SCALE_PAD : MAX_SCALE_PHONE;
         final float scaleDelta = (dragDistance / axisLength) * 1.2f;
-        final float newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, mStartScale + scaleDelta));
+        final float newScale = Math.max(MIN_SCALE, Math.min(maxScale, mStartScale + scaleDelta));
         mCurrentScale = newScale;
 
+        final float defaultScale = getDefaultScaleForTask(displayBound);
+        final float exitMin = WindowResizingAlgorithm.getMiniWindowExitMinScale(
+                defaultScale, mDragIsLargeScreen);
+        final float exitMax = WindowResizingAlgorithm.getMiniWindowExitMaxScale(
+                defaultScale, mDragIsLargeScreen);
+
         int newDragScaleType = DRAG_SCALE_TYPE_NONE;
-        if (newScale <= MINI_WINDOW_SCALE_EXIT_MIN) {
+        if (newScale <= exitMin) {
             newDragScaleType = DRAG_SCALE_TYPE_TO_PINNED;
-        } else if (newScale >= MINI_WINDOW_SCALE_EXIT_MAX) {
+        } else if (newScale >= exitMax) {
             newDragScaleType = DRAG_SCALE_TYPE_TO_FULL;
         }
 
@@ -207,15 +292,13 @@ final class MiniWindowEdgeBarHelper {
 
         mTaskWindowSurfaceInfo.cancelPopUpViewAnimation();
 
-        final Object dc = mBridge.getDisplayContent(mTask);
-        final Rect displayBound = new Rect();
-        mBridge.getDisplayBounds(dc, displayBound);
-
+        final Rect displayBound = getCurrentDisplayBounds();
+        final int dpi = getCurrentDensityDpi();
         final Point pos = new Point();
         final Rect bounds = new Rect();
         mBridge.getBounds(mTask, bounds);
         final float scaleFactor = WindowResizingAlgorithm.getPositionAndScaleFactorForTask(
-                bounds, displayBound, mStartCenterPos, scale, false, pos);
+                bounds, displayBound, mStartCenterPos, scale, false, dpi, pos);
 
         mTaskWindowSurfaceInfo.setWindowSurfaceScale(scale);
         mTaskWindowSurfaceInfo.setWindowSurfaceScaleFactor(scaleFactor);
@@ -227,26 +310,34 @@ final class MiniWindowEdgeBarHelper {
                     .apply();
         }
 
-        final int displayRotation = mBridge.getDisplayRotation(dc);
-        final boolean isLandscape = displayRotation == Surface.ROTATION_90
-                || displayRotation == Surface.ROTATION_270;
         DimmerWindow.getInstance().onDragResizeChanged(
                 scale,
                 mTaskWindowSurfaceInfo.getTaskWindowSurfaceBoundsOnDrag(displayBound),
-                isLandscape);
+                isDisplayLandscape(displayBound));
     }
 
     boolean onTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 handleActionDown(event);
-                return mBarTouchBounds.contains(event.getRawX(), event.getRawY());
+                return mMoveDragActive || mDragActive;
 
             case MotionEvent.ACTION_MOVE:
                 handleActionMove(event);
-                return mScrolling;
+                return mMoveScrolling || mScrolling;
 
             case MotionEvent.ACTION_UP:
+                if (mMoveDragActive) {
+                    mMoveDragActive = false;
+                    mStartX = 0f;
+                    mStartY = 0f;
+                    if (mMoveScrolling) {
+                        mMoveScrolling = false;
+                        PopUpWindowController.getInstance().finishMovingTask(mTask);
+                        return true;
+                    }
+                    return true;
+                }
                 mDragActive = false;
                 mStartX = 0f;
                 mStartY = 0f;
@@ -258,6 +349,14 @@ final class MiniWindowEdgeBarHelper {
                 break;
 
             case MotionEvent.ACTION_CANCEL:
+                if (mMoveDragActive) {
+                    mMoveDragActive = false;
+                    if (mMoveScrolling) {
+                        mMoveScrolling = false;
+                        PopUpWindowController.getInstance().finishMovingTask(mTask);
+                        return true;
+                    }
+                }
                 mDragActive = false;
                 mStartX = 0f;
                 mStartY = 0f;
@@ -287,27 +386,71 @@ final class MiniWindowEdgeBarHelper {
 
             case DRAG_SCALE_TYPE_NONE:
             default:
-                restoreOriginalState();
+                if (mDragIsLargeScreen) {
+                    settleFreeResizeOnLargeScreen();
+                } else {
+                    restoreOriginalState();
+                }
                 break;
         }
         mDragScaleType = DRAG_SCALE_TYPE_NONE;
+    }
+
+    /**
+     * On large screens ({@code sw >= 600dp}), preserves the user's chosen floating window scale
+     * inside comfortable bounds instead of snapping back to a single phone default.
+     */
+    private void settleFreeResizeOnLargeScreen() {
+        if (mBridge == null || mTaskWindowSurfaceInfo == null || mTask == null) {
+            return;
+        }
+        final Rect displayBound = getCurrentDisplayBounds();
+        if (displayBound.isEmpty()) {
+            return;
+        }
+        final int dpi = getCurrentDensityDpi();
+        final Rect bounds = new Rect();
+        mBridge.getBounds(mTask, bounds);
+        final float defaultScale = getDefaultScaleForTask(displayBound);
+        final float minKeep = Math.max(0.55f, defaultScale * 0.72f);
+        final float maxKeep = Math.min(1.15f, defaultScale * 1.12f);
+        final float targetScale = Math.max(minKeep, Math.min(maxKeep, mCurrentScale));
+
+        final Point currentCenterPos = mTaskWindowSurfaceInfo.getWindowCenterPosition();
+        final Point clampedCenter = new Point(currentCenterPos);
+        WindowResizingAlgorithm.clampCenterWithinSafeBounds(
+                bounds, displayBound, targetScale, dpi, clampedCenter);
+        mTaskWindowSurfaceInfo.setWindowCenterPosition(clampedCenter);
+        mTaskWindowSurfaceInfo.saveCustomMiniCenter(clampedCenter, displayBound);
+
+        final Point startPos = new Point();
+        final float startScale = mTaskWindowSurfaceInfo.getWindowSurfaceScale();
+        final float startScaleFactor = WindowResizingAlgorithm.getPositionAndScaleFactorForTask(
+                bounds, displayBound, currentCenterPos, startScale, false, dpi, startPos);
+
+        final Point endPos = new Point();
+        final float endScaleFactor = WindowResizingAlgorithm.getPositionAndScaleFactorForTask(
+                bounds, displayBound, clampedCenter, targetScale, false, dpi, endPos);
+
+        mTaskWindowSurfaceInfo.setWindowSurfaceScale(targetScale);
+        mTaskWindowSurfaceInfo.setWindowSurfaceScaleFactor(endScaleFactor);
+
+        mTaskWindowSurfaceInfo.resizeWindowWithAnimation(
+                startPos, endPos, bounds.width(), bounds.height(),
+                startScale * startScaleFactor, targetScale * endScaleFactor,
+                displayBound, isDisplayLandscape(displayBound));
     }
 
     private void restoreOriginalState() {
         if (mBridge == null || mTaskWindowSurfaceInfo == null || mTask == null) {
             return;
         }
-        final Object dc = mBridge.getDisplayContent(mTask);
-        if (dc == null) {
+        final Rect displayBound = getCurrentDisplayBounds();
+        if (displayBound.isEmpty()) {
             return;
         }
-        final Rect displayBound = new Rect();
-        mBridge.getDisplayBounds(dc, displayBound);
-
-        final int displayRotation = mBridge.getDisplayRotation(dc);
-        final boolean isLandscape = displayRotation == Surface.ROTATION_90
-                || displayRotation == Surface.ROTATION_270;
-        final boolean isPortrait = !isLandscape;
+        final int dpi = getCurrentDensityDpi();
+        final boolean isLandscape = isDisplayLandscape(displayBound);
 
         final Point currentCenterPos = mTaskWindowSurfaceInfo.getWindowCenterPosition();
         final Point startPos = new Point();
@@ -315,15 +458,12 @@ final class MiniWindowEdgeBarHelper {
         mBridge.getBounds(mTask, bounds);
         final float startScale = mTaskWindowSurfaceInfo.getWindowSurfaceScale();
         final float startScaleFactor = WindowResizingAlgorithm.getPositionAndScaleFactorForTask(
-                bounds, displayBound, currentCenterPos, startScale, false, startPos);
+                bounds, displayBound, currentCenterPos, startScale, false, dpi, startPos);
 
-        final Configuration cfg = mBridge.getConfiguration(mTask);
-        final int orientation = cfg != null ? cfg.orientation : Configuration.ORIENTATION_PORTRAIT;
-        final float defaultScale = WindowResizingAlgorithm.getDefaultMiniWindowScale(
-                orientation, isPortrait);
+        final float defaultScale = getDefaultScaleForTask(displayBound);
         final Point endPos = new Point();
         final float endScaleFactor = WindowResizingAlgorithm.getPositionAndScaleFactorForTask(
-                bounds, displayBound, currentCenterPos, defaultScale, false, endPos);
+                bounds, displayBound, currentCenterPos, defaultScale, false, dpi, endPos);
 
         final float startWinScale = startScale * startScaleFactor;
         final float endWinScale = defaultScale * endScaleFactor;
@@ -358,6 +498,10 @@ final class MiniWindowEdgeBarHelper {
         mPaint.setColor(EDGE_BAR_COLOR);
         mPaint.setStyle(Style.FILL);
 
+        mTopPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mTopPaint.setColor(TOP_HANDLE_COLOR);
+        mTopPaint.setStyle(Style.FILL);
+
         final Context ctx = getContext();
         if (ctx != null) {
             mDragSlop = (float) ViewConfiguration.get(ctx).getScaledTouchSlop();
@@ -375,20 +519,28 @@ final class MiniWindowEdgeBarHelper {
             mTaskWindowSurfaceInfo = null;
         }
         mScrolling = false;
+        mMoveScrolling = false;
         mDragActive = false;
+        mMoveDragActive = false;
         mStartX = 0f;
         mStartY = 0f;
-        mDragIsLandscape = false;
+        mDragUsesSideBar = false;
+        mDragIsLargeScreen = false;
         mDragScaleType = DRAG_SCALE_TYPE_NONE;
         onResizeChanged();
     }
 
     private void updateBoundsOnDrag(float scale, Rect bounds, boolean isLandscape) {
+        final Rect displayBound = getCurrentDisplayBounds();
+        final boolean largeScreen = isLargeScreenNow(displayBound);
+        final boolean useSideBar = !largeScreen && isLandscape;
+
         final RectF barBounds = new RectF();
-        final float height = mBarHeight * scale;
-        final float margin = mBarMargin * scale;
-        final float width = mBarWidth * scale;
-        if (isLandscape) {
+        final float clampedScale = Math.max(0.6f, Math.min(1.1f, scale));
+        final float height = mBarHeight * clampedScale;
+        final float margin = mBarMargin * clampedScale;
+        final float width = mBarWidth * clampedScale;
+        if (useSideBar) {
             barBounds.left = bounds.right + margin;
             barBounds.top = bounds.top + ((bounds.height() - width) / 2);
             barBounds.right = barBounds.left + height;
@@ -410,6 +562,23 @@ final class MiniWindowEdgeBarHelper {
             mBarTouchBounds.bottom = barBounds.bottom + margin * 4;
         }
         mBarBounds.set(barBounds);
+
+        // On tablets/large screens, show a sleek top drag handle pill for free window movement.
+        if (largeScreen && !bounds.isEmpty()) {
+            final float topW = width * 0.68f;
+            final float topLeft = bounds.left + ((bounds.width() - topW) / 2f);
+            final float topBottom = bounds.top - margin;
+            final float topTop = topBottom - height;
+            mTopBarBounds.set(topLeft, topTop, topLeft + topW, topBottom);
+            mTopBarTouchBounds.set(
+                    bounds.left,
+                    topTop - margin * 2.5f,
+                    bounds.right,
+                    bounds.top);
+        } else {
+            mTopBarBounds.setEmpty();
+            mTopBarTouchBounds.setEmpty();
+        }
     }
 
     private void updateBounds() {
@@ -421,29 +590,24 @@ final class MiniWindowEdgeBarHelper {
                 || !WindowConfiguration.isMiniExtWindowMode(mBridge.getWindowingMode(rootTask))) {
             return;
         }
-        final Object dc = mBridge.getDisplayContent(rootTask);
-        final Rect displayBound = new Rect();
-        mBridge.getDisplayBounds(dc, displayBound);
+        final Rect displayBound = getCurrentDisplayBounds();
         if (displayBound.isEmpty()) {
             return;
         }
+        final int dpi = getCurrentDensityDpi();
         final Point pos = new Point();
         final Rect bound = new Rect();
         mBridge.getBounds(rootTask, bound);
         final float scale = mTaskWindowSurfaceInfo.getWindowSurfaceScale();
         final float scaleFactor = WindowResizingAlgorithm.getPositionAndScaleFactorForTask(
                 bound, displayBound, mTaskWindowSurfaceInfo.getWindowCenterPosition(),
-                scale, false, pos);
+                scale, false, dpi, pos);
         final float realScale = scale * scaleFactor;
         final Rect bounds = new Rect(0, 0, bound.width(), bound.height());
         bounds.scale(realScale);
         bounds.offsetTo(pos.x, pos.y);
 
-        final int displayRotation = mBridge.getContainerRotation(rootTask);
-        final boolean isLandscape = displayRotation == Surface.ROTATION_90
-                || displayRotation == Surface.ROTATION_270;
-
-        updateBoundsOnDrag(scale, bounds, isLandscape);
+        updateBoundsOnDrag(scale, bounds, isDisplayLandscape(displayBound));
     }
 
     private Context getContext() {

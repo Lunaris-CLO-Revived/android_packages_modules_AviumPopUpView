@@ -110,6 +110,14 @@ final class PinnedWindowOverlayView extends FrameLayout {
         }
     }
 
+    void toggleMenu() {
+        if (mIsMenuVisible) {
+            hideMenu();
+        } else {
+            showMenu();
+        }
+    }
+
     private void toggleMute() {
         if (mTask != null) {
             PopUpWindowController.getInstance().triggerPinnedWindowMute(mTask);

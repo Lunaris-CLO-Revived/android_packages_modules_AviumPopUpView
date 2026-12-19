@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (C) 2026 The AviumUI Project
+  SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <dimen name="mini_window_bar_width">96dp</dimen>
+    <dimen name="mini_window_bar_height">5dp</dimen>
+    <dimen name="mini_window_bar_radius">2.5dp</dimen>
+    <dimen name="mini_window_bar_margin">14dp</dimen>
+    <dimen name="mini_window_corner_radius">22dp</dimen>
+    <dimen name="pinned_window_corner_radius">28dp</dimen>
+    <dimen name="pinned_window_dismiss_gradient_bg_height">88dp</dimen>
+    <dimen name="pinned_window_menu_corner_radius_large">14dp</dimen>
+    <dimen name="pinned_window_menu_corner_radius_small">12dp</dimen>
+</resources>

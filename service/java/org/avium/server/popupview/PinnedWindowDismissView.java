@@ -149,6 +149,20 @@ final class PinnedWindowDismissView extends FrameLayout {
         return y < mDismissThresholdY;
     }
 
+    boolean isInRemoveThreshold(float x, float y) {
+        if (y >= mDismissThresholdY) {
+            return false;
+        }
+        final android.content.res.Configuration cfg = getResources().getConfiguration();
+        if (cfg != null && cfg.smallestScreenWidthDp >= WindowResizingAlgorithm.LARGE_SCREEN_MIN_SW_DP) {
+            final int viewW = getWidth() > 0
+                    ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+            final float halfZonePx = 140f * getResources().getDisplayMetrics().density;
+            return Math.abs(x - viewW * 0.5f) <= halfZonePx;
+        }
+        return true;
+    }
+
     void setButtonSelected(boolean selected) {
         if (mButtonView != null) {
             mButtonView.setSelected(selected);
