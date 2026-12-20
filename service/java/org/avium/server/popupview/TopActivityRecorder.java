@@ -200,9 +200,6 @@ final class TopActivityRecorder {
         }
     }
 
-    /**
-     * Checks fullscreen, mini, AND pinned windows (commit f07e67cb5f).
-     */
     boolean isPackageAtTop(String packageName) {
         if (packageName == null) {
             return false;
@@ -259,10 +256,6 @@ final class TopActivityRecorder {
         }
     }
 
-    /**
-     * Moves top mini-window task into pinned state, demoting any previous pinned task
-     * (commit be457f85bd).
-     */
     void moveTopMiniToPinned(Object task) {
         synchronized (mFocusLock) {
             final Object rootTask = (task != null && mBridge != null)
@@ -320,13 +313,13 @@ final class TopActivityRecorder {
         }
     }
 
-    /**
-     * Moves top pinned task into mini state and synchronously returns any previously-coexisting
-     * mini task so the caller can animate it to back without losing the Pinned->Mini transition
-     * (commit 95a1d4ff39).
-     */
     @Nullable
     Object moveTopPinnedToMini() {
+        return moveTopPinnedToMini(true);
+    }
+
+    @Nullable
+    Object moveTopPinnedToMini(boolean showDimmerNow) {
         synchronized (mFocusLock) {
             if (mTopPinnedWindowActivity == null) {
                 return null;
@@ -336,7 +329,9 @@ final class TopActivityRecorder {
             mTopMiniWindowActivity.clear();
             mTopMiniWindowActivity.add(new ActivityInfo(mTopPinnedWindowActivity));
             PopUpViewLogger.topD(TAG, "moveTopPinnedToMini: " + mTopPinnedWindowActivity);
-            DimmerWindow.getInstance().setTask(pinnedTask);
+            if (showDimmerNow) {
+                DimmerWindow.getInstance().setTask(pinnedTask);
+            }
             mTopPinnedWindowActivity = null;
             PinnedWindowOverlayController.getInstance().setTask(null);
             if (prevMiniTask == pinnedTask) {

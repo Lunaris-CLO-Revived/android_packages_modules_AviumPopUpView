@@ -14,4 +14,9 @@
     <dimen name="pinned_window_dismiss_gradient_bg_height">80dp</dimen>
     <dimen name="pinned_window_menu_corner_radius_large">8dp</dimen>
     <dimen name="pinned_window_menu_corner_radius_small">8dp</dimen>
+    <dimen name="edge_dock_pill_width">36dp</dimen>
+    <dimen name="edge_dock_pill_height">80dp</dimen>
+    <dimen name="edge_dock_pill_corner_radius">18dp</dimen>
+    <dimen name="edge_dock_pill_shadow_pad">18dp</dimen>
+    <dimen name="edge_dock_pill_icon_size">20dp</dimen>
 </resources>

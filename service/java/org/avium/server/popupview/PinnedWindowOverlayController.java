@@ -7,15 +7,21 @@
 package org.avium.server.popupview;
 
 import android.annotation.Nullable;
+import android.app.ActivityManager;
 import android.app.ActivityThread;
 import android.app.WindowConfiguration;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
+import android.os.UserHandle;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.IWindow;
@@ -28,11 +34,15 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.WindowManager.LayoutParams;
 
+import com.android.internal.os.BackgroundThread;
 import com.android.server.wm.PopUpViewManagerInternal;
 import com.android.server.wm.PopUpViewWmBridge;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
- * Manages the touch overlay window and top dismiss-zone hint for the active Pinned Pop-Up View.
+ * Manages the touch overlay window, top dismiss-zone hint, and edge-docked Material 3 pill tab
+ * for the active Pinned Pop-Up View.
  */
 final class PinnedWindowOverlayController {
 
@@ -46,6 +56,10 @@ final class PinnedWindowOverlayController {
     private static final int MSG_SHOW_DISMISS_VIEW = 4;
     private static final int MSG_HIDE_DISMISS_VIEW = 5;
     private static final int MSG_UPDATE_OVERLAY_POSITION = 6;
+    private static final int MSG_ENTER_DOCKED_PILL = 7;
+    private static final int MSG_EXIT_DOCKED_PILL = 8;
+
+    private static final float PULL_OUT_TRIGGER_DP = 24f;
 
     private final Rect mBound = new Rect();
     private final Rect mRemoveBound = new Rect();
@@ -65,6 +79,14 @@ final class PinnedWindowOverlayController {
     private int mTouchDownX;
     private int mTouchDownY;
 
+    // Interactive docked-pill touch tracking
+    private boolean mDockedTouchActive = false;
+    private boolean mDockedVerticalDrag = false;
+    private boolean mDockedPullTriggered = false;
+    private float mDockedDownRawX;
+    private float mDockedDownRawY;
+    private int mDockedStartOverlayY;
+
     private VelocityTracker mVelocityTracker;
     private PinnedWindowOverlayView mView;
     private WindowManager mWindowManager;
@@ -75,8 +97,10 @@ final class PinnedWindowOverlayController {
     @Nullable private TaskWindowSurfaceInfo mTaskWindowSurfaceInfo;
     private PinnedWindowDismissView mDismissView;
     private boolean mIsInRemoveBound = false;
-    private boolean mIsDockedToEdge = false;
+    private volatile boolean mIsDockedToEdge = false;
+    private volatile boolean mIsDockedLeft = true;
     private volatile int mOverlayGeneration;
+    private final AtomicInteger mDockIconLoadGen = new AtomicInteger(0);
 
     private static final class OverlayPosition {
         int generation;
@@ -85,6 +109,31 @@ final class PinnedWindowOverlayController {
         int taskWidth;
         int taskHeight;
         float scale;
+    }
+
+    private static final class DockedPillSpec {
+        int generation;
+        boolean isLeft;
+        int overlayX;
+        int overlayY;
+        int overlayW;
+        int overlayH;
+        int pillW;
+        int pillH;
+        int shadowPad;
+        int cornerRadius;
+        int iconSize;
+        boolean animate;
+    }
+
+    private static final class ExitDockedSpec {
+        int generation;
+        boolean animate;
+        int targetLeft;
+        int targetTop;
+        int targetTaskW;
+        int targetTaskH;
+        float targetScale;
     }
 
     private static final class InstanceHolder {
@@ -110,6 +159,7 @@ final class PinnedWindowOverlayController {
                 case MSG_HIDE_OVERLAY_WINDOW:
                     PopUpViewLogger.d(TAG, "hide overlay window view");
                     if (mView != null) {
+                        mView.hideEdgeDockPill(false, null);
                         mView.setVisibility(View.GONE);
                     }
                     break;
@@ -125,6 +175,12 @@ final class PinnedWindowOverlayController {
                     break;
                 case MSG_UPDATE_OVERLAY_POSITION:
                     updateOverlayPositionInternal((OverlayPosition) msg.obj);
+                    break;
+                case MSG_ENTER_DOCKED_PILL:
+                    enterDockedPillInternal((DockedPillSpec) msg.obj);
+                    break;
+                case MSG_EXIT_DOCKED_PILL:
+                    exitDockedPillInternal((ExitDockedSpec) msg.obj);
                     break;
             }
         }
@@ -191,6 +247,8 @@ final class PinnedWindowOverlayController {
         }
         mOverlayGeneration++;
         mHandler.removeMessages(MSG_UPDATE_OVERLAY_POSITION);
+        mHandler.removeMessages(MSG_ENTER_DOCKED_PILL);
+        mHandler.removeMessages(MSG_EXIT_DOCKED_PILL);
         if (task == null && mTask != null) {
             mHandler.removeMessages(MSG_ADD_OVERLAY_WINDOW);
             mHandler.removeMessages(MSG_UPDATE_OVERLAY_WINDOW);
@@ -206,6 +264,10 @@ final class PinnedWindowOverlayController {
         mBound.setEmpty();
         mIsDockedToEdge = false;
         mSuppressMouseRightClick = false;
+        mDockedTouchActive = false;
+        mDockedVerticalDrag = false;
+        mDockedPullTriggered = false;
+        mDockIconLoadGen.incrementAndGet();
         updateWindowState(mTask != null);
     }
 
@@ -225,10 +287,7 @@ final class PinnedWindowOverlayController {
         final int actionMasked = event.getActionMasked();
 
         if (mIsDockedToEdge && mTaskWindowSurfaceInfo != null) {
-            if (actionMasked == MotionEvent.ACTION_UP) {
-                mTaskWindowSurfaceInfo.restoreFromDocked();
-            }
-            return true;
+            return handleDockedPillTouch(event);
         }
 
         if (actionMasked == MotionEvent.ACTION_DOWN) {
@@ -332,6 +391,113 @@ final class PinnedWindowOverlayController {
         return true;
     }
 
+    /**
+     * Handles rich interactive gestures on the edge-docked pill:
+     * <ul>
+     *   <li>Press down: tactile spring press + inward peek.</li>
+     *   <li>Horizontal pull toward center: interactive rubber-band stretch, triggering smooth
+     *       spring un-tuck past {@code 24dp}.</li>
+     *   <li>Vertical drag along bezel: slides the docked pill smoothly up/down and persists the
+     *       vertical position ratio.</li>
+     *   <li>Tap release: crisp spring un-tuck restoring the Pinned window.</li>
+     * </ul>
+     */
+    private boolean handleDockedPillTouch(MotionEvent event) {
+        final EdgeDockPillView pill = mView != null ? mView.getEdgeDockPillView() : null;
+        final float pullTriggerPx = mContext != null
+                ? TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, PULL_OUT_TRIGGER_DP,
+                        mContext.getResources().getDisplayMetrics())
+                : 64f;
+
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                mDockedTouchActive = true;
+                mDockedVerticalDrag = false;
+                mDockedPullTriggered = false;
+                mDockedDownRawX = event.getRawX();
+                mDockedDownRawY = event.getRawY();
+                mDockedStartOverlayY = mParams != null ? mParams.y : 0;
+                if (pill != null) {
+                    pill.setPressedState(true);
+                }
+                return true;
+
+            case MotionEvent.ACTION_MOVE:
+                if (!mDockedTouchActive || mDockedPullTriggered) {
+                    return true;
+                }
+                final float dx = event.getRawX() - mDockedDownRawX;
+                final float dy = event.getRawY() - mDockedDownRawY;
+                final float inwardDx = mIsDockedLeft ? dx : -dx;
+
+                if (!mDockedVerticalDrag && Math.abs(dy) > mDragSlop
+                        && Math.abs(dy) > Math.abs(dx) * 1.3f) {
+                    mDockedVerticalDrag = true;
+                    if (pill != null) {
+                        pill.setInteractivePull(0f);
+                    }
+                }
+                if (mDockedVerticalDrag) {
+                    if (mTaskWindowSurfaceInfo != null && mBridge != null) {
+                        synchronized (mBridge.getGlobalLock()) {
+                            mTaskWindowSurfaceInfo.updateDockedVerticalPosition(
+                                    mDockedStartOverlayY + Math.round(dy));
+                        }
+                    }
+                    return true;
+                }
+                if (inwardDx > 0f && pill != null) {
+                    pill.setInteractivePull(inwardDx * 0.55f);
+                }
+                if (inwardDx >= pullTriggerPx) {
+                    mDockedPullTriggered = true;
+                    mDockedTouchActive = false;
+                    if (pill != null) {
+                        pill.setPressedState(false);
+                    }
+                    PopUpWindowController.getInstance().triggerVibrate();
+                    restoreDockedTask();
+                }
+                return true;
+
+            case MotionEvent.ACTION_UP:
+                if (!mDockedTouchActive) {
+                    return true;
+                }
+                mDockedTouchActive = false;
+                if (pill != null) {
+                    pill.setPressedState(false);
+                    pill.resetInteractivePullAnimated();
+                }
+                if (!mDockedVerticalDrag && !mDockedPullTriggered) {
+                    restoreDockedTask();
+                }
+                mDockedVerticalDrag = false;
+                return true;
+
+            case MotionEvent.ACTION_CANCEL:
+                mDockedTouchActive = false;
+                mDockedVerticalDrag = false;
+                mDockedPullTriggered = false;
+                if (pill != null) {
+                    pill.setPressedState(false);
+                    pill.resetInteractivePullAnimated();
+                }
+                return true;
+        }
+        return true;
+    }
+
+    private void restoreDockedTask() {
+        final TaskWindowSurfaceInfo info = mTaskWindowSurfaceInfo;
+        if (info == null || mBridge == null) {
+            return;
+        }
+        synchronized (mBridge.getGlobalLock()) {
+            info.restoreFromDocked();
+        }
+    }
+
     private void startMovingTask(float rawX, float rawY) {
         try {
             PopUpWindowController.getInstance().startMovingTask(mTask, rawX, rawY);
@@ -400,7 +566,8 @@ final class PinnedWindowOverlayController {
         params.flags = LayoutParams.FLAG_NOT_FOCUSABLE
                 | LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-                | LayoutParams.FLAG_SHOW_WHEN_LOCKED;
+                | LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                | LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         params.privateFlags = LayoutParams.SYSTEM_FLAG_SHOW_FOR_ALL_USERS
                 | LayoutParams.PRIVATE_FLAG_TRUSTED_OVERLAY;
         params.layoutInDisplayCutoutMode =
@@ -436,6 +603,12 @@ final class PinnedWindowOverlayController {
         if (mView != null) {
             mView.setTask(mTask);
         }
+        if (mIsDockedToEdge) {
+            if (mView != null) {
+                mView.setVisibility(View.VISIBLE);
+            }
+            return;
+        }
         final Rect taskBound = mTaskWindowSurfaceInfo.getTaskWindowSurfaceBounds();
         if (mView != null && mView.isAttachedToWindow() && !mBound.equals(taskBound)
                 && mWindowManager != null) {
@@ -460,7 +633,12 @@ final class PinnedWindowOverlayController {
         mView = null;
         mParams = null;
         mHandler.removeMessages(MSG_UPDATE_OVERLAY_POSITION);
+        mHandler.removeMessages(MSG_ENTER_DOCKED_PILL);
+        mHandler.removeMessages(MSG_EXIT_DOCKED_PILL);
         if (view != null && mWindowManager != null) {
+            if (view instanceof PinnedWindowOverlayView) {
+                ((PinnedWindowOverlayView) view).hideEdgeDockPill(false, null);
+            }
             try {
                 mWindowManager.removeViewImmediate(view);
             } catch (Exception e) {
@@ -491,8 +669,12 @@ final class PinnedWindowOverlayController {
                 || !mView.isAttachedToWindow()) {
             return;
         }
-        final int newWidth = Math.max(1, (int) (position.taskWidth * position.scale));
-        final int newHeight = Math.max(1, (int) (position.taskHeight * position.scale));
+        final int newWidth = Math.max(1, Math.round(position.taskWidth * position.scale));
+        final int newHeight = Math.max(1, Math.round(position.taskHeight * position.scale));
+        if (mParams.x == position.left && mParams.y == position.top
+                && mParams.width == newWidth && mParams.height == newHeight) {
+            return;
+        }
         mParams.x = position.left;
         mParams.y = position.top;
         mParams.width = newWidth;
@@ -504,6 +686,169 @@ final class PinnedWindowOverlayController {
         } catch (Exception e) {
             PopUpViewLogger.w(TAG, "updateOverlayPosition failed", e);
         }
+    }
+
+    /**
+     * Transitions the overlay into side-dock pill mode with Material 3 visuals and optional
+     * spring tuck-in animation.
+     */
+    void enterDockedMode(boolean isLeft, int overlayX, int overlayY, int overlayW, int overlayH,
+            int pillW, int pillH, int shadowPad, int cornerRadius, int iconSize,
+            @Nullable String packageName, int userId, boolean animate) {
+        if (mTask == null) {
+            return;
+        }
+        mIsDockedToEdge = true;
+        mIsDockedLeft = isLeft;
+        final int overlayGen = mOverlayGeneration;
+        final int iconGen = mDockIconLoadGen.incrementAndGet();
+        final DockedPillSpec spec = new DockedPillSpec();
+        spec.generation = overlayGen;
+        spec.isLeft = isLeft;
+        spec.overlayX = overlayX;
+        spec.overlayY = overlayY;
+        spec.overlayW = overlayW;
+        spec.overlayH = overlayH;
+        spec.pillW = pillW;
+        spec.pillH = pillH;
+        spec.shadowPad = shadowPad;
+        spec.cornerRadius = cornerRadius;
+        spec.iconSize = iconSize;
+        spec.animate = animate;
+        mHandler.removeMessages(MSG_EXIT_DOCKED_PILL);
+        mHandler.removeMessages(MSG_ENTER_DOCKED_PILL);
+        mHandler.obtainMessage(MSG_ENTER_DOCKED_PILL, spec).sendToTarget();
+        loadDockAppIconAsync(packageName, userId, overlayGen, iconGen);
+    }
+
+    private void loadDockAppIconAsync(@Nullable String packageName, int userId,
+            int overlayGen, int iconGen) {
+        if (TextUtils.isEmpty(packageName) || mContext == null) {
+            return;
+        }
+        final Context baseContext = mContext;
+        BackgroundThread.getHandler().post(() -> {
+            if (overlayGen != mOverlayGeneration || iconGen != mDockIconLoadGen.get()
+                    || !mIsDockedToEdge) {
+                return;
+            }
+            Drawable loadedIcon = null;
+            try {
+                final int effectiveUserId = userId >= 0
+                        ? userId
+                        : ActivityManager.getCurrentUser();
+                final Context userCtx = baseContext.createContextAsUser(
+                        UserHandle.of(effectiveUserId), 0);
+                final PackageManager pm = userCtx.getPackageManager();
+                if (pm != null) {
+                    loadedIcon = pm.getApplicationIcon(packageName);
+                }
+            } catch (Exception e) {
+                try {
+                    final PackageManager pm = baseContext.getPackageManager();
+                    if (pm != null) {
+                        loadedIcon = pm.getApplicationIcon(packageName);
+                    }
+                } catch (Exception fallbackEx) {
+                    PopUpViewLogger.d(TAG, "loadDockAppIconAsync fallback: "
+                            + fallbackEx.getMessage());
+                }
+            }
+            if (loadedIcon == null || overlayGen != mOverlayGeneration
+                    || iconGen != mDockIconLoadGen.get() || !mIsDockedToEdge) {
+                return;
+            }
+            final Drawable iconToApply = loadedIcon;
+            mHandler.post(() -> {
+                if (overlayGen != mOverlayGeneration || iconGen != mDockIconLoadGen.get()
+                        || !mIsDockedToEdge || mView == null) {
+                    return;
+                }
+                final EdgeDockPillView pill = mView.getEdgeDockPillView();
+                if (pill != null) {
+                    pill.setAppIcon(iconToApply);
+                }
+            });
+        });
+    }
+
+    private void enterDockedPillInternal(DockedPillSpec spec) {
+        if (spec == null || spec.generation != mOverlayGeneration) {
+            return;
+        }
+        if (mView == null) {
+            addView();
+        }
+        if (mView == null || mParams == null || mWindowManager == null) {
+            return;
+        }
+        mParams.x = spec.overlayX;
+        mParams.y = spec.overlayY;
+        mParams.width = Math.max(1, spec.overlayW);
+        mParams.height = Math.max(1, spec.overlayH);
+        mBound.set(spec.overlayX, spec.overlayY,
+                spec.overlayX + mParams.width, spec.overlayY + mParams.height);
+        try {
+            mWindowManager.updateViewLayout(mView, mParams);
+        } catch (Exception e) {
+            PopUpViewLogger.w(TAG, "enterDockedPillInternal updateViewLayout failed", e);
+        }
+        mView.setVisibility(View.VISIBLE);
+        mView.showEdgeDockPill(spec.isLeft, spec.pillW, spec.pillH,
+                spec.shadowPad, spec.cornerRadius, spec.iconSize, null, spec.animate);
+    }
+
+    /**
+     * Retracts the side-dock pill smoothly and repositions the touch overlay back onto the
+     * restored Pinned Pop-Up View.
+     */
+    void exitDockedMode(boolean animate, int targetLeft, int targetTop,
+            int targetTaskW, int targetTaskH, float targetScale) {
+        mIsDockedToEdge = false;
+        mDockedTouchActive = false;
+        mDockedVerticalDrag = false;
+        mDockedPullTriggered = false;
+        mDockIconLoadGen.incrementAndGet();
+        final ExitDockedSpec spec = new ExitDockedSpec();
+        spec.generation = mOverlayGeneration;
+        spec.animate = animate;
+        spec.targetLeft = targetLeft;
+        spec.targetTop = targetTop;
+        spec.targetTaskW = targetTaskW;
+        spec.targetTaskH = targetTaskH;
+        spec.targetScale = targetScale;
+        mHandler.removeMessages(MSG_ENTER_DOCKED_PILL);
+        mHandler.removeMessages(MSG_EXIT_DOCKED_PILL);
+        mHandler.obtainMessage(MSG_EXIT_DOCKED_PILL, spec).sendToTarget();
+    }
+
+    private void exitDockedPillInternal(ExitDockedSpec spec) {
+        if (spec == null || spec.generation != mOverlayGeneration || mView == null) {
+            return;
+        }
+        final Runnable reposition = () -> {
+            if (spec.generation != mOverlayGeneration || mIsDockedToEdge
+                    || mView == null || mParams == null || mWindowManager == null
+                    || !mView.isAttachedToWindow()) {
+                return;
+            }
+            if (spec.targetTaskW > 0 && spec.targetTaskH > 0 && spec.targetScale > 0f) {
+                final int newW = Math.max(1, Math.round(spec.targetTaskW * spec.targetScale));
+                final int newH = Math.max(1, Math.round(spec.targetTaskH * spec.targetScale));
+                mParams.x = spec.targetLeft;
+                mParams.y = spec.targetTop;
+                mParams.width = newW;
+                mParams.height = newH;
+                mBound.set(spec.targetLeft, spec.targetTop,
+                        spec.targetLeft + newW, spec.targetTop + newH);
+                try {
+                    mWindowManager.updateViewLayout(mView, mParams);
+                } catch (Exception e) {
+                    PopUpViewLogger.w(TAG, "exitDockedPillInternal reposition failed", e);
+                }
+            }
+        };
+        mView.hideEdgeDockPill(spec.animate, reposition);
     }
 
     @Nullable
@@ -565,6 +910,9 @@ final class PinnedWindowOverlayController {
 
     void setDockedState(boolean docked) {
         mIsDockedToEdge = docked;
+        if (!docked) {
+            exitDockedMode(false, 0, 0, 0, 0, 0f);
+        }
     }
 
     void showDismissView() {

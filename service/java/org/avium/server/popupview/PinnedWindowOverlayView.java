@@ -6,18 +6,29 @@
 
 package org.avium.server.popupview;
 
+import android.annotation.Nullable;
 import android.content.Context;
+import android.graphics.drawable.Drawable;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
 /**
- * Transparent touch overlay positioned directly above the Pinned Pop-Up View to intercept taps,
- * drags, flings, and optional menu actions (mute/scale toggle).
+ * Overlay positioned above the active Pinned Pop-Up View to intercept taps, drags, flings,
+ * animated long-press quick actions (mute / scale toggle), and the Material 3 edge-docked pill
+ * tab when stashed against the left or right screen bezel.
  */
 final class PinnedWindowOverlayView extends FrameLayout {
+
+    private static final long MENU_SHOW_DURATION_MS = 180L;
+    private static final long MENU_HIDE_DURATION_MS = 130L;
+    private static final PathInterpolator MENU_SHOW_INTERPOLATOR =
+            new PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f);
+    private static final PathInterpolator MENU_HIDE_INTERPOLATOR =
+            new PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f);
 
     private PinnedWindowOverlayController mController;
     private Object mTask;
@@ -25,6 +36,7 @@ final class PinnedWindowOverlayView extends FrameLayout {
     private ImageView mMuteButton;
     private ImageView mScaleButton;
     private View mMenuContainer;
+    private final EdgeDockPillView mEdgeDockPillView;
     private boolean mIsMenuVisible = false;
 
     PinnedWindowOverlayView(Context uiContext) {
@@ -55,7 +67,13 @@ final class PinnedWindowOverlayView extends FrameLayout {
         if (mScaleButton != null) {
             mScaleButton.setOnClickListener(v -> toggleScale());
         }
-        hideMenu();
+
+        mEdgeDockPillView = new EdgeDockPillView(uiContext);
+        mEdgeDockPillView.setVisibility(GONE);
+        addView(mEdgeDockPillView, new LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        hideMenuImmediate();
     }
 
     void setController(PinnedWindowOverlayController controller) {
@@ -64,6 +82,34 @@ final class PinnedWindowOverlayView extends FrameLayout {
 
     void setTask(Object task) {
         mTask = task;
+    }
+
+    EdgeDockPillView getEdgeDockPillView() {
+        return mEdgeDockPillView;
+    }
+
+    void showEdgeDockPill(boolean isLeft, int pillWidthPx, int pillHeightPx,
+            int shadowPadPx, int cornerRadiusPx, int iconSizePx,
+            @Nullable Drawable appIcon, boolean animate) {
+        hideMenuImmediate();
+        mEdgeDockPillView.configure(isLeft, pillWidthPx, pillHeightPx,
+                shadowPadPx, cornerRadiusPx, iconSizePx, appIcon);
+        if (animate) {
+            mEdgeDockPillView.animateTuckIn();
+        } else {
+            mEdgeDockPillView.showImmediate();
+        }
+    }
+
+    void hideEdgeDockPill(boolean animate, @Nullable Runnable onEnd) {
+        if (animate && mEdgeDockPillView.getVisibility() == VISIBLE) {
+            mEdgeDockPillView.animateUnTuck(onEnd);
+        } else {
+            mEdgeDockPillView.hideImmediate();
+            if (onEnd != null) {
+                onEnd.run();
+            }
+        }
     }
 
     @Override
@@ -78,6 +124,9 @@ final class PinnedWindowOverlayView extends FrameLayout {
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (mEdgeDockPillView.getVisibility() == VISIBLE) {
+            return true;
+        }
         return !isTouchOnButton(event);
     }
 
@@ -98,14 +147,47 @@ final class PinnedWindowOverlayView extends FrameLayout {
 
     void showMenu() {
         if (mMenuContainer != null) {
+            mMenuContainer.animate().cancel();
             mMenuContainer.setVisibility(View.VISIBLE);
+            mMenuContainer.setAlpha(0.0f);
+            mMenuContainer.setScaleX(0.88f);
+            mMenuContainer.setScaleY(0.88f);
+            mMenuContainer.animate()
+                    .alpha(1.0f)
+                    .scaleX(1.0f)
+                    .scaleY(1.0f)
+                    .setDuration(MENU_SHOW_DURATION_MS)
+                    .setInterpolator(MENU_SHOW_INTERPOLATOR)
+                    .withEndAction(null)
+                    .start();
             mIsMenuVisible = true;
         }
     }
 
     void hideMenu() {
+        if (mMenuContainer != null && mIsMenuVisible) {
+            mIsMenuVisible = false;
+            mMenuContainer.animate().cancel();
+            mMenuContainer.animate()
+                    .alpha(0.0f)
+                    .scaleX(0.90f)
+                    .scaleY(0.90f)
+                    .setDuration(MENU_HIDE_DURATION_MS)
+                    .setInterpolator(MENU_HIDE_INTERPOLATOR)
+                    .withEndAction(() -> {
+                        if (!mIsMenuVisible && mMenuContainer != null) {
+                            mMenuContainer.setVisibility(View.GONE);
+                        }
+                    })
+                    .start();
+        }
+    }
+
+    void hideMenuImmediate() {
         if (mMenuContainer != null) {
+            mMenuContainer.animate().cancel();
             mMenuContainer.setVisibility(View.GONE);
+            mMenuContainer.setAlpha(0.0f);
             mIsMenuVisible = false;
         }
     }

@@ -222,27 +222,21 @@ final class PopUpViewTransitionAnimationRunner {
                 }
                 final PopUpViewTransitionAnimationSpec.BuiltAnimation built =
                         mAnimationSpec.createLaunchFromRecentsAnimation(change, liveStart);
-                adapters.add(new PopUpViewTransitionAnimationAdapter(
-                        built.animation, change, rootOffset, built.cornerInterpolator,
-                        built.cornerDuration, built.startCornerRadius, built.endCornerRadius));
+                adapters.add(buildAdapter(built, change, rootOffset));
             } else if (mode == TRANSIT_OPEN || mode == TRANSIT_TO_FRONT) {
                 if (DEBUG_POP_UP) {
                     Slog.d(TAG, "createAnimationAdapters: entry animation mode=" + mode);
                 }
                 final PopUpViewTransitionAnimationSpec.BuiltAnimation built =
                         mAnimationSpec.createEntryAnimation(change, liveStart);
-                adapters.add(new PopUpViewTransitionAnimationAdapter(
-                        built.animation, change, rootOffset, built.cornerInterpolator,
-                        built.cornerDuration, built.startCornerRadius, built.endCornerRadius));
+                adapters.add(buildAdapter(built, change, rootOffset));
             } else if (mode == TRANSIT_CLOSE || mode == TRANSIT_TO_BACK) {
                 if (DEBUG_POP_UP) {
                     Slog.d(TAG, "createAnimationAdapters: exit animation mode=" + mode);
                 }
                 final PopUpViewTransitionAnimationSpec.BuiltAnimation built =
                         mAnimationSpec.createFadeOutAnimation(change, liveStart);
-                adapters.add(new PopUpViewTransitionAnimationAdapter(
-                        built.animation, change, rootOffset, built.cornerInterpolator,
-                        built.cornerDuration, built.startCornerRadius, built.endCornerRadius));
+                adapters.add(buildAdapter(built, change, rootOffset));
             } else if (mode == TRANSIT_CHANGE) {
                 if ((popUpFlags & FLAG_EXIT_POP_UP_VIEW_BY_DRAG) != 0) {
                     if (DEBUG_POP_UP) {
@@ -256,13 +250,23 @@ final class PopUpViewTransitionAnimationRunner {
                     }
                     final PopUpViewTransitionAnimationSpec.BuiltAnimation built =
                             mAnimationSpec.createModeChangeAnimation(change, liveStart);
-                    adapters.add(new PopUpViewTransitionAnimationAdapter(
-                            built.animation, change, rootOffset, built.cornerInterpolator,
-                            built.cornerDuration, built.startCornerRadius, built.endCornerRadius));
+                    adapters.add(buildAdapter(built, change, rootOffset));
                 }
             }
         }
         return adapters;
+    }
+
+    private static PopUpViewTransitionAnimationAdapter buildAdapter(
+            @NonNull PopUpViewTransitionAnimationSpec.BuiltAnimation built,
+            @NonNull TransitionInfo.Change change,
+            @Nullable Point rootOffset) {
+        return new PopUpViewTransitionAnimationAdapter(
+                built.animation, change, rootOffset,
+                built.cornerInterpolator, built.cornerDuration,
+                built.startCornerRadius, built.endCornerRadius,
+                built.startVisualScale, built.endVisualScale,
+                built.scaleCompensateCornerRadius);
     }
 
     private static void prepareForFirstFrame(

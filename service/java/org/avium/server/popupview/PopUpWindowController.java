@@ -48,7 +48,6 @@ import android.view.IWindow;
 import android.view.InsetsSource;
 import android.view.InsetsState;
 import android.view.MotionEvent;
-import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.WindowInsets.Type;
 import android.view.WindowManagerPolicyConstants.PointerEventListener;
@@ -72,6 +71,11 @@ final class PopUpWindowController {
     private static final String TAG = "PopUpWindowController";
 
     private static final long EXIT_POP_UP_DELAY = 200L;
+    private static final long DIMMER_FADE_OUT_TOUCH_OUTSIDE_MS = 210L;
+    private static final long DIMMER_FADE_OUT_FULLSCREEN_MS = 120L;
+    private static final long DIMMER_FADE_OUT_TO_PINNED_MS = 140L;
+    private static final long PINNED_TO_MINI_CHROME_DELAY_MS = 180L;
+    private static final long PINNED_TO_MINI_CHROME_REVEAL_MS = 160L;
 
     private static final int ID_DISPLAY_CUTOUT_LEFT =
             InsetsSource.createId(null, 0, Type.displayCutout());
@@ -207,7 +211,7 @@ final class PopUpWindowController {
     void onRotationChanged(@NonNull Object task) {
         final TaskPopUpState state = TaskPopUpState.get(mBridge, task);
         final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
-        if (info != null) {
+        if (info != null && !info.isExiting()) {
             info.onRotationChanged();
         }
     }
@@ -360,14 +364,18 @@ final class PopUpWindowController {
                     + ", reason=" + reasonToString(reason));
             final TaskPopUpState state = TaskPopUpState.get(mBridge, rootTask);
             final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
-            if (info == null) {
+            if (info == null || info.isExiting()) {
                 return;
             }
+            info.setExiting(true);
+
             if (reason == MOVE_TO_BACK_TOUCH_OUTSIDE) {
+                // Fade out dimmer scrim & edge handle in lockstep with the 220ms exit animation.
+                DimmerWindow.getInstance().clearTaskWithFadeOut(DIMMER_FADE_OUT_TOUCH_OUTSIDE_MS);
                 TopActivityRecorder.getInstance().clearMiniWindow();
             } else if (reason == MOVE_TO_BACK_FROM_LEAVE_BUTTON) {
                 TopActivityRecorder.getInstance().clearPinnedWindow();
-                DimmerWindow.getInstance().setTask(null);
+                DimmerWindow.getInstance().clearTaskWithFadeOut(DIMMER_FADE_OUT_FULLSCREEN_MS);
             }
             info.playExitAnimation(
                     reason == MOVE_TO_BACK_FROM_LEAVE_BUTTON,
@@ -380,11 +388,13 @@ final class PopUpWindowController {
                             mBridge.setAlwaysOnTop(rootTask, false);
                             mBridge.assignWindowLayers(mBridge.getDisplayContent(rootTask), true);
                             mBridge.moveActivityTaskToBackLocked(rootTask, fullTask);
-                            mHandler.postDelayed(() -> tryExitPopUpView(
-                                    rootTask, true,
-                                    reason != MOVE_TO_BACK_NEW_MINI,
-                                    reason != MOVE_TO_BACK_NEW_PIN),
-                                    EXIT_POP_UP_DELAY);
+                            mHandler.postDelayed(() -> {
+                                tryExitPopUpView(
+                                        rootTask, true,
+                                        reason != MOVE_TO_BACK_NEW_MINI,
+                                        reason != MOVE_TO_BACK_NEW_PIN);
+                                info.setExiting(false);
+                            }, EXIT_POP_UP_DELAY);
                         }
                     });
         }
@@ -559,6 +569,7 @@ final class PopUpWindowController {
             final TaskPopUpState state = TaskPopUpState.getOrCreate(mBridge, rootTask);
             final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
             if (info != null) {
+                info.syncLiveAnimPositionIfNeeded();
                 info.cancelPopUpViewAnimation();
             }
             if (!isFromDimmer) {
@@ -572,11 +583,13 @@ final class PopUpWindowController {
                     }
                 }
             }
+            // Smoothly fade out the Mini Window dimmer scrim & handle pills during the first ~40%
+            // of the Mini -> Pinned glide instead of snapping them off abruptly.
+            DimmerWindow.getInstance().clearTaskWithFadeOut(DIMMER_FADE_OUT_TO_PINNED_MS);
             if (WindowConfiguration.isMiniExtWindowMode(mBridge.getWindowingMode(rootTask))) {
                 TopActivityRecorder.getInstance().moveTopMiniToPinned(
                         isFromDimmer ? rootTask : taskOrRootTask);
             }
-            DimmerWindow.getInstance().hide();
             PinnedWindowOverlayController.getInstance().setTask(null);
 
             final Rect startBounds = new Rect();
@@ -680,7 +693,7 @@ final class PopUpWindowController {
         synchronized (mBridge.getGlobalLock()) {
             final TaskPopUpState state = TaskPopUpState.get(mBridge, task);
             final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
-            if (info != null) {
+            if (info != null && !info.isExiting()) {
                 info.startMoving(x, y);
             }
         }
@@ -693,7 +706,7 @@ final class PopUpWindowController {
         synchronized (mBridge.getGlobalLock()) {
             final TaskPopUpState state = TaskPopUpState.get(mBridge, task);
             final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
-            if (info != null) {
+            if (info != null && !info.isExiting()) {
                 info.updateMoving(x, y);
             }
         }
@@ -706,7 +719,7 @@ final class PopUpWindowController {
         synchronized (mBridge.getGlobalLock()) {
             final TaskPopUpState state = TaskPopUpState.get(mBridge, task);
             final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
-            if (info != null) {
+            if (info != null && !info.isExiting()) {
                 info.finishMoving();
             }
         }
@@ -720,7 +733,7 @@ final class PopUpWindowController {
             final Object rootTask = mBridge.getRootTask(task);
             final TaskPopUpState state = TaskPopUpState.get(mBridge, rootTask);
             final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
-            if (info != null) {
+            if (info != null && !info.isExiting()) {
                 info.toggleMute();
             }
         }
@@ -734,7 +747,7 @@ final class PopUpWindowController {
             final Object rootTask = mBridge.getRootTask(task);
             final TaskPopUpState state = TaskPopUpState.get(mBridge, rootTask);
             final TaskWindowSurfaceInfo info = state != null ? state.getSurfaceInfo() : null;
-            if (info != null) {
+            if (info != null && !info.isExiting()) {
                 info.toggleResize();
             }
         }
@@ -801,9 +814,10 @@ final class PopUpWindowController {
                 final TaskWindowSurfaceInfo surfaceInfo =
                         rootState != null ? rootState.getSurfaceInfo() : null;
                 if (surfaceInfo != null) {
+                    surfaceInfo.syncLiveAnimPositionIfNeeded();
                     surfaceInfo.cancelPopUpViewAnimation();
                 }
-                DimmerWindow.getInstance().hide();
+                DimmerWindow.getInstance().clearTaskWithFadeOut(DIMMER_FADE_OUT_TO_PINNED_MS);
                 PinnedWindowOverlayController.getInstance().setTask(null);
                 if (rootState != null) {
                     rootState.prepareTransition();
@@ -918,7 +932,8 @@ final class PopUpWindowController {
                 orientation, displayBound, taskBounds, dpi);
         final Point pos = new Point();
         WindowResizingAlgorithm.getDefaultMiniWindowCenter(
-                displayBound, taskBounds, miniScale, dpi, null, pos);
+                displayBound, taskBounds, miniScale, dpi,
+                info.getRememberedMiniCenter(displayBound), pos);
         info.resetWindowBoundaryGap();
         info.setWindowSurfaceScale(miniScale);
         info.setWindowCenterPosition(pos);
@@ -927,6 +942,9 @@ final class PopUpWindowController {
     void exitMiniWindowingMode() {
         final Object task = DimmerWindow.getInstance().getTask();
         if (task != null) {
+            // Gracefully dissolve Mini Window scrim & handles during the first ~35% of fullscreen
+            // expansion so the app content expands cleanly without an abrupt chrome snap.
+            DimmerWindow.getInstance().clearTaskWithFadeOut(DIMMER_FADE_OUT_FULLSCREEN_MS);
             TopActivityRecorder.getInstance().moveTopMiniToFull();
             setTryExitWindowingMode(true);
             tryExitPopUpView(task, false, true, true);
@@ -955,8 +973,8 @@ final class PopUpWindowController {
     }
 
     /**
-     * Switches Pinned Pop-Up View back into Mini mode while preserving transition animation when
-     * another Mini task coexists (commit 95a1d4ff39).
+     * Switches Pinned Pop-Up View back into Mini mode with seamless start-frame continuity and
+     * delayed Mini chrome reveal (fading handles in during the latter ~45% of expansion).
      */
     void enterMiniWindowingModeFromPinned(@Nullable Object win) {
         if (mBridge == null || win == null) {
@@ -972,13 +990,23 @@ final class PopUpWindowController {
             PopUpViewLogger.d(TAG, "enterMiniWindowingModeFromPinned: task=" + task);
             final TaskPopUpState state = TaskPopUpState.getOrCreate(mBridge, rootTask);
             final TaskWindowSurfaceInfo surfaceInfo = state != null ? state.getSurfaceInfo() : null;
-            final Object prevMiniTask = TopActivityRecorder.getInstance().moveTopPinnedToMini();
+            if (surfaceInfo != null) {
+                surfaceInfo.syncLiveAnimPositionIfNeeded();
+                surfaceInfo.cancelPopUpViewAnimation();
+            }
+
+            final Object prevMiniTask =
+                    TopActivityRecorder.getInstance().moveTopPinnedToMini(/* showDimmerNow= */ false);
             if (prevMiniTask != null) {
                 moveActivityTaskToBack(prevMiniTask, MOVE_TO_BACK_NEW_MINI);
             }
 
-            final Rect startBounds = new Rect();
-            mBridge.getBounds(rootTask, startBounds);
+            final Rect startBounds = surfaceInfo != null
+                    ? surfaceInfo.getTaskSurfaceContentBounds()
+                    : new Rect();
+            if (startBounds.isEmpty()) {
+                mBridge.getBounds(rootTask, startBounds);
+            }
             if (state != null) {
                 state.prepareTransition();
                 state.setPreFreezedWindowingMode(mBridge.getWindowingMode(rootTask));
@@ -992,6 +1020,12 @@ final class PopUpWindowController {
 
             mBridge.setWindowingMode(rootTask, WINDOWING_MODE_MINI_WINDOW_EXT);
             mBridge.setFocusedTask(mBridge.getTaskId(rootTask));
+
+            // Reveal dimmer scrim smoothly while delaying handle pills until the latter 45% of
+            // expansion, after Mini geometry and windowing mode are already committed.
+            DimmerWindow.getInstance().setTaskWithDelayedChrome(
+                    rootTask, PINNED_TO_MINI_CHROME_DELAY_MS, PINNED_TO_MINI_CHROME_REVEAL_MS);
+
             if (state != null) {
                 state.scheduleTransition();
             }
@@ -1183,7 +1217,7 @@ final class PopUpWindowController {
         state.addSource(newImeSource);
     }
 
-    // ---- Activity Start & Launch Params (including commit f07e67cb5f) ----
+    // ---- Activity Start & Launch Params ----
 
     boolean computeLaunchParams(
             int paramsWindowingMode, @Nullable ActivityOptions options, @Nullable Object task) {
@@ -1220,7 +1254,6 @@ final class PopUpWindowController {
         final String currentTopPinnedPackage =
                 TopActivityRecorder.getInstance().getTopPinnedWindowPackage();
 
-        // Block in-app direct launch of an already-visible app into Pop-Up View (commit f07e67cb5f)
         if (!TextUtils.isEmpty(targetPackage)
                 && isPopUp
                 && !req.isFromNotification

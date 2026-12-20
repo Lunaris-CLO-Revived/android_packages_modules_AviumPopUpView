@@ -9,4 +9,8 @@
     <color name="pinned_window_button_background_color">#F2F0F2F2</color>
     <color name="pinned_window_button_color">#CC06080A</color>
     <color name="pinned_window_dim_color">#3306080A</color>
+    <color name="edge_dock_pill_surface">#F2F5F7FA</color>
+    <color name="edge_dock_pill_stroke">#24000000</color>
+    <color name="edge_dock_pill_chevron">#D91A1E24</color>
+    <color name="edge_dock_pill_grip">@android:color/system_accent1_600</color>
 </resources>

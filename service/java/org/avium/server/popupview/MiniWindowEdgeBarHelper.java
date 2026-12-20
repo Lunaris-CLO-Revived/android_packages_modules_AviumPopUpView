@@ -39,6 +39,8 @@ final class MiniWindowEdgeBarHelper {
 
     private static final int EDGE_BAR_COLOR = Color.parseColor("#FFF0F2F2");
     private static final int TOP_HANDLE_COLOR = Color.parseColor("#E6F0F2F2");
+    private static final int HANDLE_SHADOW_COLOR = Color.argb(72, 0, 0, 0);
+    private static final int ACCENT_FALLBACK_COLOR = Color.parseColor("#FFA8C7FA");
 
     private static final int DRAG_SCALE_TYPE_NONE = 0;
     private static final int DRAG_SCALE_TYPE_TO_PINNED = 1;
@@ -52,6 +54,7 @@ final class MiniWindowEdgeBarHelper {
     private final RectF mBarTouchBounds = new RectF();
     private final RectF mTopBarBounds = new RectF();
     private final RectF mTopBarTouchBounds = new RectF();
+    private final RectF mDrawRect = new RectF();
 
     private PopUpViewWmBridge mBridge;
     private Paint mPaint;
@@ -66,6 +69,7 @@ final class MiniWindowEdgeBarHelper {
     private int mBarWidth;
 
     private float mDragSlop;
+    private float mChromeReveal = 1.0f;
     private boolean mScrolling = false;
     private boolean mListening = false;
 
@@ -83,6 +87,20 @@ final class MiniWindowEdgeBarHelper {
 
     void init(PopUpViewWmBridge bridge) {
         mBridge = bridge;
+    }
+
+    /**
+     * Controls graceful fade & bloom reveal of Mini Window chrome handles (0 = hidden, 1 = full),
+     * used during the latter 45% of Pinned -> Mini expansion so handles never appear cramped.
+     */
+    void setChromeReveal(float progress) {
+        final float clamped = Math.max(0.0f, Math.min(1.0f, progress));
+        if (Math.abs(mChromeReveal - clamped) > 0.002f) {
+            mChromeReveal = clamped;
+            if (mView != null) {
+                mView.invalidate();
+            }
+        }
     }
 
     void onDragResizeChanged(float scale, Rect windowSurfaceBounds, boolean isLandscape) {
@@ -126,11 +144,80 @@ final class MiniWindowEdgeBarHelper {
     }
 
     void onDraw(Canvas canvas) {
+        if (mChromeReveal <= 0.005f) {
+            return;
+        }
+        final float lengthScale = 0.78f + 0.22f * mChromeReveal;
         if (!mBarBounds.isEmpty() && mPaint != null) {
-            canvas.drawRoundRect(mBarBounds, mBarRadius, mBarRadius, mPaint);
+            final boolean thresholdReached = mScrolling && mDragScaleType != DRAG_SCALE_TYPE_NONE;
+            final int baseColor = thresholdReached ? resolveAccentColor() : EDGE_BAR_COLOR;
+            mPaint.setColor(baseColor);
+            mPaint.setAlpha(Math.round(Color.alpha(baseColor) * mChromeReveal));
+            final float interactiveLength = thresholdReached
+                    ? lengthScale * 1.12f
+                    : (mDragActive ? lengthScale * 1.05f : lengthScale);
+            computeRevealedRect(mBarBounds, interactiveLength, mDrawRect);
+            if (mDragActive || thresholdReached) {
+                final float expandThickness = thresholdReached ? 1.30f : 1.15f;
+                expandCrossAxis(mDrawRect, expandThickness);
+            }
+            final float radius = Math.min(mDrawRect.width(), mDrawRect.height()) * 0.5f;
+            canvas.drawRoundRect(mDrawRect, Math.max(mBarRadius, radius),
+                    Math.max(mBarRadius, radius), mPaint);
         }
         if (!mTopBarBounds.isEmpty() && mTopPaint != null) {
-            canvas.drawRoundRect(mTopBarBounds, mBarRadius, mBarRadius, mTopPaint);
+            final int topColor = mMoveDragActive ? resolveAccentColor() : TOP_HANDLE_COLOR;
+            mTopPaint.setColor(topColor);
+            mTopPaint.setAlpha(Math.round(Color.alpha(topColor) * mChromeReveal));
+            final float interactiveTopLen = mMoveDragActive ? lengthScale * 1.10f : lengthScale;
+            computeRevealedRect(mTopBarBounds, interactiveTopLen, mDrawRect);
+            if (mMoveDragActive) {
+                expandCrossAxis(mDrawRect, 1.20f);
+            }
+            final float radius = Math.min(mDrawRect.width(), mDrawRect.height()) * 0.5f;
+            canvas.drawRoundRect(mDrawRect, Math.max(mBarRadius, radius),
+                    Math.max(mBarRadius, radius), mTopPaint);
+        }
+    }
+
+    private int resolveAccentColor() {
+        final Context ctx = getContext();
+        if (ctx != null) {
+            try {
+                return ctx.getColor(android.R.color.system_accent1_200);
+            } catch (Exception ignored) {
+            }
+        }
+        return ACCENT_FALLBACK_COLOR;
+    }
+
+    private static void expandCrossAxis(RectF rect, float factor) {
+        if (rect.width() >= rect.height()) {
+            final float halfH = rect.height() * 0.5f * factor;
+            final float cy = rect.centerY();
+            rect.top = cy - halfH;
+            rect.bottom = cy + halfH;
+        } else {
+            final float halfW = rect.width() * 0.5f * factor;
+            final float cx = rect.centerX();
+            rect.left = cx - halfW;
+            rect.right = cx + halfW;
+        }
+    }
+
+    private static void computeRevealedRect(RectF src, float lengthScale, RectF out) {
+        if (Math.abs(lengthScale - 1.0f) < 0.001f) {
+            out.set(src);
+            return;
+        }
+        if (src.width() >= src.height()) {
+            final float halfW = src.width() * 0.5f * lengthScale;
+            final float cx = src.centerX();
+            out.set(cx - halfW, src.top, cx + halfW, src.bottom);
+        } else {
+            final float halfH = src.height() * 0.5f * lengthScale;
+            final float cy = src.centerY();
+            out.set(src.left, cy - halfH, src.right, cy + halfH);
         }
     }
 
@@ -191,6 +278,9 @@ final class MiniWindowEdgeBarHelper {
             mDragActive = false;
             mStartX = rawX;
             mStartY = rawY;
+            if (mView != null) {
+                mView.invalidate();
+            }
             return;
         }
         if (!mBarTouchBounds.contains(rawX, rawY)) {
@@ -204,6 +294,9 @@ final class MiniWindowEdgeBarHelper {
         mMoveDragActive = false;
         mStartX = rawX;
         mStartY = rawY;
+        if (mView != null) {
+            mView.invalidate();
+        }
         final Rect displayBound = getCurrentDisplayBounds();
         mDragIsLargeScreen = isLargeScreenNow(displayBound);
         mDragUsesSideBar = !mDragIsLargeScreen && isDisplayLandscape(displayBound);
@@ -278,6 +371,20 @@ final class MiniWindowEdgeBarHelper {
             }
         }
 
+        // Finger-tracking scrim modulation: gently lighten the backdrop as the user approaches
+        // either the Pinned or Fullscreen threshold for responsive interactive continuity.
+        if (newScale < defaultScale) {
+            final float denom = Math.max(0.05f, defaultScale - exitMin);
+            final float t = Math.max(0.0f, Math.min(1.0f, (defaultScale - newScale) / denom));
+            DimmerWindow.getInstance().setInteractiveDimFraction(1.0f - 0.55f * t);
+        } else if (newScale > defaultScale) {
+            final float denom = Math.max(0.05f, exitMax - defaultScale);
+            final float t = Math.max(0.0f, Math.min(1.0f, (newScale - defaultScale) / denom));
+            DimmerWindow.getInstance().setInteractiveDimFraction(1.0f - 0.35f * t);
+        } else {
+            DimmerWindow.getInstance().setInteractiveDimFraction(1.0f);
+        }
+
         applyWindowScale(newScale);
     }
 
@@ -331,6 +438,9 @@ final class MiniWindowEdgeBarHelper {
                     mMoveDragActive = false;
                     mStartX = 0f;
                     mStartY = 0f;
+                    if (mView != null) {
+                        mView.invalidate();
+                    }
                     if (mMoveScrolling) {
                         mMoveScrolling = false;
                         PopUpWindowController.getInstance().finishMovingTask(mTask);
@@ -341,6 +451,9 @@ final class MiniWindowEdgeBarHelper {
                 mDragActive = false;
                 mStartX = 0f;
                 mStartY = 0f;
+                if (mView != null) {
+                    mView.invalidate();
+                }
                 if (mScrolling) {
                     mScrolling = false;
                     handleDragEnd();
@@ -351,6 +464,9 @@ final class MiniWindowEdgeBarHelper {
             case MotionEvent.ACTION_CANCEL:
                 if (mMoveDragActive) {
                     mMoveDragActive = false;
+                    if (mView != null) {
+                        mView.invalidate();
+                    }
                     if (mMoveScrolling) {
                         mMoveScrolling = false;
                         PopUpWindowController.getInstance().finishMovingTask(mTask);
@@ -360,6 +476,9 @@ final class MiniWindowEdgeBarHelper {
                 mDragActive = false;
                 mStartX = 0f;
                 mStartY = 0f;
+                if (mView != null) {
+                    mView.invalidate();
+                }
                 if (mScrolling) {
                     mScrolling = false;
                     restoreOriginalState();
@@ -386,6 +505,7 @@ final class MiniWindowEdgeBarHelper {
 
             case DRAG_SCALE_TYPE_NONE:
             default:
+                DimmerWindow.getInstance().resetInteractiveDimFractionAnimated();
                 if (mDragIsLargeScreen) {
                     settleFreeResizeOnLargeScreen();
                 } else {
@@ -442,6 +562,7 @@ final class MiniWindowEdgeBarHelper {
     }
 
     private void restoreOriginalState() {
+        DimmerWindow.getInstance().resetInteractiveDimFractionAnimated();
         if (mBridge == null || mTaskWindowSurfaceInfo == null || mTask == null) {
             return;
         }
@@ -494,15 +615,19 @@ final class MiniWindowEdgeBarHelper {
         mView = view;
         updateResources();
 
+        final Context ctx = getContext();
+        final float density = ctx != null ? ctx.getResources().getDisplayMetrics().density : 2.6f;
+
         mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         mPaint.setColor(EDGE_BAR_COLOR);
         mPaint.setStyle(Style.FILL);
+        mPaint.setShadowLayer(2.5f * density, 0f, 1.0f * density, HANDLE_SHADOW_COLOR);
 
         mTopPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         mTopPaint.setColor(TOP_HANDLE_COLOR);
         mTopPaint.setStyle(Style.FILL);
+        mTopPaint.setShadowLayer(2.5f * density, 0f, 1.0f * density, HANDLE_SHADOW_COLOR);
 
-        final Context ctx = getContext();
         if (ctx != null) {
             mDragSlop = (float) ViewConfiguration.get(ctx).getScaledTouchSlop();
         }
