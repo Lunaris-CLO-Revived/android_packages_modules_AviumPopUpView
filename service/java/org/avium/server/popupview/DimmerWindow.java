@@ -43,23 +43,29 @@ import com.android.server.wm.PopUpViewWmBridge;
 
 /**
  * Dimmer window placed directly beneath the active Mini Window.
- * Renders the bottom/side resize handle bar and handles outside single/double tap actions.
+ * Renders the bottom/side resize handle bar and handles outside single/double tap actions,
+ * with smooth non-blocking fade-out synchronization on dismiss/pin/fullscreen and delayed chrome
+ * reveal on Pinned -> Mini expansion.
  */
 final class DimmerWindow {
 
     private static final String TAG = "DimmerWindow";
     static final String WIN_TITLE = "MiniWindowDimmer";
 
-    private static final long FADE_IN_ANIMATION_DELAY_MS = 0L;
-    private static final long FADE_IN_ANIMATION_DURATION_MS = 260L;
+    private static final long FADE_IN_ANIMATION_DURATION_MS = 250L;
+    private static final long DEFAULT_FADE_OUT_DURATION_MS = 180L;
     private static final int WIN_DIM_COLOR = Color.argb(102, 0, 0, 0);
     private static final int WIN_DIM_COLOR_LARGE_SCREEN = Color.argb(36, 0, 0, 0);
+
+    private static final PathInterpolator DECELERATE_INTERPOLATOR =
+            new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f);
+    private static final PathInterpolator CHROME_REVEAL_INTERPOLATOR =
+            new PathInterpolator(0.1f, 0.8f, 0.2f, 1.0f);
 
     private final Context mUiContext = ActivityThread.currentActivityThread().getSystemUiContext();
     private final Handler mUiHandler = new Handler(UiThread.getHandler().getLooper());
     private final MiniWindowEdgeBarHelper mEdgeBarHelper = new MiniWindowEdgeBarHelper();
     private final LayoutParams mWindowParams = new LayoutParams();
-    private final ValueAnimator mFadeInAnimator;
 
     private PopUpViewWmBridge mBridge;
     private Configuration mOldConfig;
@@ -67,8 +73,15 @@ final class DimmerWindow {
     @Nullable private Object mLastDimmerTask;
     private WindowManager mWindowManager;
 
+    private ValueAnimator mFadeInAnimator;
+    private ValueAnimator mFadeOutAnimator;
+    private ValueAnimator mChromeRevealAnimator;
+    private ValueAnimator mDimFractionAnimator;
+    private float mInteractiveDimFraction = 1.0f;
+
     private volatile boolean mIsWindowAdded = false;
     private volatile boolean mShowing = false;
+    private volatile boolean mDismissing = false;
     private volatile boolean mSingleTapOnly = false;
 
     private static final class InstanceHolder {
@@ -79,25 +92,7 @@ final class DimmerWindow {
         return InstanceHolder.INSTANCE;
     }
 
-    private DimmerWindow() {
-        mFadeInAnimator = ValueAnimator.ofFloat(0.0f, 1.0f);
-        mFadeInAnimator.setInterpolator(new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f));
-        mFadeInAnimator.addUpdateListener(valueAnimator -> {
-            if (mDimView != null) {
-                mDimView.setAlpha((float) valueAnimator.getAnimatedValue());
-            }
-        });
-        mFadeInAnimator.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                if (mDimView != null) {
-                    mDimView.setAlpha(1.0f);
-                }
-            }
-        });
-        mFadeInAnimator.setDuration(FADE_IN_ANIMATION_DURATION_MS);
-        mFadeInAnimator.setStartDelay(FADE_IN_ANIMATION_DELAY_MS);
-    }
+    private DimmerWindow() {}
 
     void init(PopUpViewWmBridge bridge) {
         mBridge = bridge;
@@ -116,7 +111,7 @@ final class DimmerWindow {
                     new GestureDetector.SimpleOnGestureListener() {
                         @Override
                         public boolean onSingleTapUp(MotionEvent event) {
-                            if (!mSingleTapOnly) {
+                            if (!mSingleTapOnly || mDismissing) {
                                 return true;
                             }
                             PopUpViewLogger.d(TAG, "onSingleTapUp: event=" + event);
@@ -129,7 +124,7 @@ final class DimmerWindow {
 
                         @Override
                         public boolean onSingleTapConfirmed(MotionEvent event) {
-                            if (mSingleTapOnly) {
+                            if (mSingleTapOnly || mDismissing) {
                                 return true;
                             }
                             PopUpViewLogger.d(TAG, "onSingleTapConfirmed: event=" + event);
@@ -142,7 +137,7 @@ final class DimmerWindow {
 
                         @Override
                         public boolean onDoubleTap(MotionEvent event) {
-                            if (mSingleTapOnly) {
+                            if (mSingleTapOnly || mDismissing) {
                                 return true;
                             }
                             PopUpViewLogger.d(TAG, "onDoubleTap: event=" + event);
@@ -163,6 +158,9 @@ final class DimmerWindow {
         }
 
         private void dispatchTapAction(int action) {
+            if (mDismissing) {
+                return;
+            }
             switch (action) {
                 case TAP_ACTION_PIN_WINDOW:
                     enterPinnedWindowingMode();
@@ -175,6 +173,9 @@ final class DimmerWindow {
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
+            if (mDismissing) {
+                return false;
+            }
             boolean handled = mEdgeBarHelper.onTouchEvent(event);
             if (!handled) {
                 handled = mGestureDetector.onTouchEvent(event);
@@ -214,10 +215,32 @@ final class DimmerWindow {
     }
 
     void setTask(@Nullable Object task) {
-        PopUpViewLogger.d(TAG, "setTask: " + (task != null ? task : "null"));
+        setTaskInternal(task, 0L, 0L, DEFAULT_FADE_OUT_DURATION_MS);
+    }
+
+    /**
+     * Associates a Mini task and delays the handle-pill chrome reveal until the latter ~45% of
+     * the Pinned -> Mini expansion so controls never look cramped while the window is still small.
+     */
+    void setTaskWithDelayedChrome(@Nullable Object task, long chromeDelayMs, long chromeDurationMs) {
+        setTaskInternal(task, chromeDelayMs, chromeDurationMs, DEFAULT_FADE_OUT_DURATION_MS);
+    }
+
+    /**
+     * Clears the active Mini task and smoothly fades out both scrim and handle chrome over
+     * {@code fadeOutDurationMs} while immediately passing touches through to underlying windows.
+     */
+    void clearTaskWithFadeOut(long fadeOutDurationMs) {
+        setTaskInternal(null, 0L, 0L, Math.max(0L, fadeOutDurationMs));
+    }
+
+    private void setTaskInternal(@Nullable Object task, long chromeDelayMs,
+            long chromeDurationMs, long fadeOutDurationMs) {
+        PopUpViewLogger.d(TAG, "setTask: " + (task != null ? task : "null")
+                + " chromeDelay=" + chromeDelayMs + " fadeOut=" + fadeOutDurationMs);
         if (mLastDimmerTask == task) {
-            if (task != null && mIsWindowAdded && !mShowing) {
-                updateWindowState(true);
+            if (task != null && mIsWindowAdded && (!mShowing || mDismissing)) {
+                updateWindowState(true, chromeDelayMs, chromeDurationMs, 0L);
                 mEdgeBarHelper.onResizeChanged();
             }
             return;
@@ -226,8 +249,32 @@ final class DimmerWindow {
             mUiHandler.post(this::removeDimmerWin);
         }
         mLastDimmerTask = task;
-        mEdgeBarHelper.setTask(mLastDimmerTask);
-        updateWindowState(task != null);
+        if (task != null) {
+            mEdgeBarHelper.setTask(mLastDimmerTask);
+            updateWindowState(true, chromeDelayMs, chromeDurationMs, 0L);
+        } else {
+            // Keep edge bar bounds intact during smooth fade-out; cleared once fade ends.
+            updateWindowState(false, 0L, 0L, fadeOutDurationMs);
+        }
+    }
+
+    private void cancelAllAnimatorsLocked() {
+        if (mFadeInAnimator != null) {
+            mFadeInAnimator.cancel();
+            mFadeInAnimator = null;
+        }
+        if (mFadeOutAnimator != null) {
+            mFadeOutAnimator.cancel();
+            mFadeOutAnimator = null;
+        }
+        if (mChromeRevealAnimator != null) {
+            mChromeRevealAnimator.cancel();
+            mChromeRevealAnimator = null;
+        }
+        if (mDimFractionAnimator != null) {
+            mDimFractionAnimator.cancel();
+            mDimFractionAnimator = null;
+        }
     }
 
     private void removeDimmerWin() {
@@ -235,10 +282,11 @@ final class DimmerWindow {
             return;
         }
         try {
-            mFadeInAnimator.cancel();
+            cancelAllAnimatorsLocked();
             mWindowManager.removeView(mDimView);
             mIsWindowAdded = false;
             mShowing = false;
+            mDismissing = false;
             mDimView = null;
         } catch (Exception e) {
             PopUpViewLogger.e(TAG, "removeDimmerWin: failed to remove dimmer window", e);
@@ -259,7 +307,7 @@ final class DimmerWindow {
     }
 
     boolean enterPinnedWindowingMode() {
-        if (mLastDimmerTask == null || mBridge == null) {
+        if (mLastDimmerTask == null || mBridge == null || mDismissing) {
             return false;
         }
         synchronized (mBridge.getGlobalLock()) {
@@ -275,23 +323,24 @@ final class DimmerWindow {
     }
 
     void moveActivityTaskToBack() {
-        if (mLastDimmerTask == null) {
+        if (mLastDimmerTask == null || mDismissing) {
             return;
         }
         PopUpWindowController.getInstance().moveActivityTaskToBack(
                 mLastDimmerTask, MOVE_TO_BACK_TOUCH_OUTSIDE);
     }
 
-    private void updateWindowState(boolean show) {
+    private void updateWindowState(boolean show, long chromeDelayMs,
+            long chromeDurationMs, long fadeOutDurationMs) {
         mUiHandler.post(() -> {
             if (show) {
                 if (!mIsWindowAdded) {
-                    addDimmerWin();
+                    addDimmerWin(chromeDelayMs, chromeDurationMs);
                 } else {
-                    updateDimmerWin(true);
+                    showDimmerWin(chromeDelayMs, chromeDurationMs);
                 }
             } else {
-                updateDimmerWin(false);
+                fadeOutDimmerWin(fadeOutDurationMs);
             }
         });
     }
@@ -313,7 +362,148 @@ final class DimmerWindow {
         mEdgeBarHelper.onResizeChanged();
     }
 
-    private void addDimmerWin() {
+    /**
+     * Dynamically modulates only the backdrop scrim opacity (keeping the resize handle crisp)
+     * as the user interactively drags Mini Window toward Pinned or Fullscreen thresholds.
+     */
+    void setInteractiveDimFraction(float fraction) {
+        final float clamped = Math.max(0.35f, Math.min(1.0f, fraction));
+        mUiHandler.post(() -> {
+            if (mDimFractionAnimator != null) {
+                mDimFractionAnimator.cancel();
+                mDimFractionAnimator = null;
+            }
+            mInteractiveDimFraction = clamped;
+            if (mDimView != null && mShowing && !mDismissing) {
+                mDimView.setBackgroundColor(resolveDimColor(clamped));
+            }
+        });
+    }
+
+    void resetInteractiveDimFractionAnimated() {
+        mUiHandler.post(() -> {
+            if (mDimFractionAnimator != null) {
+                mDimFractionAnimator.cancel();
+                mDimFractionAnimator = null;
+            }
+            if (mDimView == null || !mShowing || mDismissing
+                    || Math.abs(mInteractiveDimFraction - 1.0f) < 0.01f) {
+                mInteractiveDimFraction = 1.0f;
+                return;
+            }
+            final float start = mInteractiveDimFraction;
+            final ValueAnimator anim = ValueAnimator.ofFloat(start, 1.0f);
+            anim.setDuration(240L);
+            anim.setInterpolator(DECELERATE_INTERPOLATOR);
+            anim.addUpdateListener(a -> {
+                mInteractiveDimFraction = (float) a.getAnimatedValue();
+                if (mDimView != null && mShowing && !mDismissing) {
+                    mDimView.setBackgroundColor(resolveDimColor(mInteractiveDimFraction));
+                }
+            });
+            anim.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (mDimFractionAnimator == anim) {
+                        mDimFractionAnimator = null;
+                    }
+                }
+            });
+            mDimFractionAnimator = anim;
+            anim.start();
+        });
+    }
+
+    private void setWindowTouchable(boolean touchable) {
+        if (mDimView == null || !mIsWindowAdded || getWindowManager() == null) {
+            return;
+        }
+        final int oldFlags = mWindowParams.flags;
+        if (touchable) {
+            mWindowParams.flags &= ~LayoutParams.FLAG_NOT_TOUCHABLE;
+        } else {
+            mWindowParams.flags |= LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
+        if (mWindowParams.flags != oldFlags) {
+            try {
+                mWindowManager.updateViewLayout(mDimView, mWindowParams);
+            } catch (Exception e) {
+                PopUpViewLogger.w(TAG, "setWindowTouchable failed", e);
+            }
+        }
+    }
+
+    private void startChromeReveal(long delayMs, long durationMs) {
+        if (mChromeRevealAnimator != null) {
+            mChromeRevealAnimator.cancel();
+            mChromeRevealAnimator = null;
+        }
+        if (mDimFractionAnimator != null) {
+            mDimFractionAnimator.cancel();
+            mDimFractionAnimator = null;
+        }
+        if (delayMs <= 0L && durationMs <= 0L) {
+            mEdgeBarHelper.setChromeReveal(1.0f);
+            return;
+        }
+        mEdgeBarHelper.setChromeReveal(0.0f);
+        final ValueAnimator anim = ValueAnimator.ofFloat(0.0f, 1.0f);
+        anim.setStartDelay(Math.max(0L, delayMs));
+        anim.setDuration(Math.max(1L, durationMs));
+        anim.setInterpolator(CHROME_REVEAL_INTERPOLATOR);
+        anim.addUpdateListener(a -> mEdgeBarHelper.setChromeReveal((float) a.getAnimatedValue()));
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (mChromeRevealAnimator == anim) {
+                    mChromeRevealAnimator = null;
+                    if (mShowing && !mDismissing) {
+                        mEdgeBarHelper.setChromeReveal(1.0f);
+                    }
+                }
+            }
+        });
+        mChromeRevealAnimator = anim;
+        anim.start();
+    }
+
+    private void startFadeIn(float fromAlpha, long delayMs) {
+        if (mFadeInAnimator != null) {
+            mFadeInAnimator.cancel();
+            mFadeInAnimator = null;
+        }
+        final ValueAnimator anim = ValueAnimator.ofFloat(fromAlpha, 1.0f);
+        anim.setInterpolator(DECELERATE_INTERPOLATOR);
+        anim.setStartDelay(Math.max(0L, delayMs));
+        anim.setDuration(FADE_IN_ANIMATION_DURATION_MS);
+        anim.addUpdateListener(a -> {
+            if (mDimView != null) {
+                mDimView.setAlpha((float) a.getAnimatedValue());
+            }
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            private boolean mCanceled = false;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                mCanceled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (mFadeInAnimator == anim) {
+                    mFadeInAnimator = null;
+                }
+                if (!mCanceled && mDimView != null && mShowing && !mDismissing) {
+                    mDimView.setAlpha(1.0f);
+                }
+            }
+        });
+        mFadeInAnimator = anim;
+        anim.start();
+    }
+
+    private void addDimmerWin(long chromeDelayMs, long chromeDurationMs) {
         if (getWindowManager() == null) {
             return;
         }
@@ -334,49 +524,137 @@ final class DimmerWindow {
         mWindowParams.windowAnimations = 0;
 
         mDimView = new DimView(mUiContext);
-        mDimView.setBackgroundColor(resolveDimColor());
+        mInteractiveDimFraction = 1.0f;
+        mDimView.setBackgroundColor(resolveDimColor(1.0f));
         mDimView.setAlpha(0.0f);
 
         try {
             mWindowManager.addView(mDimView, mWindowParams);
             mIsWindowAdded = true;
             mShowing = true;
+            mDismissing = false;
             mDimView.setSystemUiVisibility(SYSTEM_UI_FLAG_FULLSCREEN);
-            mFadeInAnimator.start();
+            startChromeReveal(chromeDelayMs, chromeDurationMs);
+            startFadeIn(0.0f, chromeDelayMs > 0L ? 25L : 0L);
             PopUpViewLogger.d(TAG, "addDimmerWin: dimmer window added");
         } catch (Exception e) {
             PopUpViewLogger.e(TAG, "addDimmerWin: failed to add dimmer window", e);
         }
     }
 
-    private void updateDimmerWin(boolean show) {
-        if (getWindowManager() == null || mDimView == null || mShowing == show) {
+    private void showDimmerWin(long chromeDelayMs, long chromeDurationMs) {
+        if (getWindowManager() == null || mDimView == null) {
             return;
         }
         try {
-            if (show) {
-                mDimView.setBackgroundColor(resolveDimColor());
-                mFadeInAnimator.cancel();
-                mDimView.setAlpha(0.0f);
-                mFadeInAnimator.start();
-            } else {
-                mFadeInAnimator.cancel();
-                mDimView.setAlpha(0.0f);
-            }
-            mDimView.setVisibility(show ? View.VISIBLE : View.GONE);
-            mShowing = show;
-            PopUpViewLogger.d(TAG, "updateDimmerWin: show=" + show);
+            cancelAllAnimatorsLocked();
+            mDismissing = false;
+            mShowing = true;
+            mInteractiveDimFraction = 1.0f;
+            setWindowTouchable(true);
+            mDimView.setBackgroundColor(resolveDimColor(1.0f));
+            final float startAlpha = mDimView.getVisibility() == View.VISIBLE
+                    ? mDimView.getAlpha() : 0.0f;
+            mDimView.setVisibility(View.VISIBLE);
+            startChromeReveal(chromeDelayMs, chromeDurationMs);
+            startFadeIn(startAlpha, chromeDelayMs > 0L ? 25L : 0L);
+            PopUpViewLogger.d(TAG, "showDimmerWin: startAlpha=" + startAlpha);
         } catch (Exception e) {
-            PopUpViewLogger.e(TAG, "updateDimmerWin: failed to update dimmer window", e);
+            PopUpViewLogger.e(TAG, "showDimmerWin: failed to show dimmer window", e);
         }
     }
 
-    private int resolveDimColor() {
+    private void fadeOutDimmerWin(long durationMs) {
+        if (getWindowManager() == null || mDimView == null) {
+            if (mLastDimmerTask == null) {
+                mEdgeBarHelper.setTask(null);
+            }
+            return;
+        }
+        if (!mShowing && !mDismissing && mDimView.getVisibility() == View.GONE) {
+            if (mLastDimmerTask == null) {
+                mEdgeBarHelper.setTask(null);
+            }
+            return;
+        }
+        try {
+            if (mFadeInAnimator != null) {
+                mFadeInAnimator.cancel();
+                mFadeInAnimator = null;
+            }
+            if (mChromeRevealAnimator != null) {
+                mChromeRevealAnimator.cancel();
+                mChromeRevealAnimator = null;
+            }
+            if (mFadeOutAnimator != null) {
+                mFadeOutAnimator.cancel();
+                mFadeOutAnimator = null;
+            }
+
+            mDismissing = true;
+            mShowing = false;
+            // Immediately stop intercepting touches so apps underneath respond right away.
+            setWindowTouchable(false);
+
+            final float startAlpha = mDimView.getAlpha();
+            if (durationMs <= 0L || startAlpha <= 0.005f) {
+                finishFadeOutLocked();
+                return;
+            }
+
+            final ValueAnimator anim = ValueAnimator.ofFloat(startAlpha, 0.0f);
+            anim.setDuration(durationMs);
+            anim.setInterpolator(DECELERATE_INTERPOLATOR);
+            anim.addUpdateListener(a -> {
+                if (mDimView != null) {
+                    mDimView.setAlpha((float) a.getAnimatedValue());
+                }
+            });
+            anim.addListener(new AnimatorListenerAdapter() {
+                private boolean mCanceled = false;
+
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    mCanceled = true;
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (mFadeOutAnimator == anim) {
+                        mFadeOutAnimator = null;
+                    }
+                    if (!mCanceled) {
+                        finishFadeOutLocked();
+                    }
+                }
+            });
+            mFadeOutAnimator = anim;
+            anim.start();
+            PopUpViewLogger.d(TAG, "fadeOutDimmerWin: duration=" + durationMs);
+        } catch (Exception e) {
+            PopUpViewLogger.e(TAG, "fadeOutDimmerWin: failed to fade out dimmer window", e);
+        }
+    }
+
+    private void finishFadeOutLocked() {
+        mDismissing = false;
+        if (mDimView != null) {
+            mDimView.setAlpha(0.0f);
+            mDimView.setVisibility(View.GONE);
+        }
+        if (mLastDimmerTask == null) {
+            mEdgeBarHelper.setTask(null);
+        }
+    }
+
+    private int resolveDimColor(float fraction) {
         final Configuration cfg = mUiContext != null
                 ? mUiContext.getResources().getConfiguration() : null;
         final boolean largeScreen = cfg != null
                 && cfg.smallestScreenWidthDp >= WindowResizingAlgorithm.LARGE_SCREEN_MIN_SW_DP;
-        return largeScreen ? WIN_DIM_COLOR_LARGE_SCREEN : WIN_DIM_COLOR;
+        final int baseColor = largeScreen ? WIN_DIM_COLOR_LARGE_SCREEN : WIN_DIM_COLOR;
+        final int alpha = Math.round(Color.alpha(baseColor) * Math.max(0f, Math.min(1f, fraction)));
+        return Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor));
     }
 
     private WindowManager getWindowManager() {
@@ -387,7 +665,11 @@ final class DimmerWindow {
     }
 
     void hide() {
-        updateWindowState(false);
+        fadeOutAndHide(DEFAULT_FADE_OUT_DURATION_MS);
+    }
+
+    void fadeOutAndHide(long durationMs) {
+        updateWindowState(false, 0L, 0L, Math.max(0L, durationMs));
     }
 
     void notifyFocusChanged() {

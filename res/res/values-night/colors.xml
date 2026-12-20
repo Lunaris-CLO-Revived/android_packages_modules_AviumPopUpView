@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (C) 2026 The AviumUI Project
+  SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <color name="edge_dock_pill_surface">#EB1D2127</color>
+    <color name="edge_dock_pill_stroke">#30FFFFFF</color>
+    <color name="edge_dock_pill_chevron">#E6F1F4F8</color>
+    <color name="edge_dock_pill_grip">@android:color/system_accent1_200</color>
+</resources>

@@ -10,6 +10,8 @@ import static android.view.WindowManager.TRANSIT_CHANGE;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.app.ActivityManager.RunningTaskInfo;
+import android.app.WindowConfiguration;
 import android.content.Context;
 import android.graphics.Rect;
 import android.util.Slog;
@@ -17,9 +19,7 @@ import android.view.SurfaceControl;
 import android.view.animation.AlphaAnimation;
 import android.view.animation.Animation;
 import android.view.animation.AnimationSet;
-import android.view.animation.ClipRectAnimation;
 import android.view.animation.Interpolator;
-import android.view.animation.LinearInterpolator;
 import android.view.animation.PathInterpolator;
 import android.view.animation.ScaleAnimation;
 import android.view.animation.TranslateAnimation;
@@ -32,42 +32,92 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Builds synchronized scale, translation, alpha, clip-rect, and corner-radius animation specs for
- * Pop-Up View entry ({@code OPEN}/{@code TO_FRONT}), exit ({@code CLOSE}/{@code TO_BACK}),
- * mode switching ({@code CHANGE}), launch-from-recents, and drag-to-fullscreen expansion.
+ * Builds synchronized scale, translation, alpha, clip-rect, and visual-space corner-radius
+ * animation specs for Pop-Up View entry ({@code OPEN}/{@code TO_FRONT}), exit
+ * ({@code CLOSE}/{@code TO_BACK}), mode switching ({@code CHANGE}: Mini <-> Pinned <-> Fullscreen),
+ * launch-from-recents, and drag-to-fullscreen expansion.
  */
 final class PopUpViewTransitionAnimationSpec {
 
     private static final String TAG = "PopUpViewTransitionAnimationSpec";
 
     static final long ANIMATION_DURATION_ENTRY = 340L;
-    static final long ANIMATION_DURATION_MODE_CHANGING = 340L;
-    static final long ANIMATION_DURATION_EXIT = 150L;
+    static final long ANIMATION_DURATION_TO_PINNED = 320L;
+    static final long ANIMATION_DURATION_TO_MINI = 340L;
+    static final long ANIMATION_DURATION_TO_FULLSCREEN = 340L;
+    static final long ANIMATION_DURATION_EXIT = 220L;
 
-    static final long CHANGE_ANIMATION_DURATION = 360L;
-    static final long CHANGE_ANIMATION_FADE_DURATION = 100L;
-    static final long CHANGE_ANIMATION_FADE_OFFSET = 20L;
+    static final long CHANGE_ANIMATION_DURATION = 340L;
+    static final long CHANGE_ANIMATION_FADE_DURATION = 115L;
+    static final long CHANGE_ANIMATION_FADE_OFFSET = 12L;
 
-    static final long LAUNCH_FROM_RECENTS_ANIMATION_DURATION = 140L;
+    static final long LAUNCH_FROM_RECENTS_ANIMATION_DURATION = 150L;
 
-    private static final float ENTRY_START_SCALE_RATIO = 0.85f;
-    private static final float EXIT_END_SCALE_RATIO = 0.94f;
-
-    private final LinearInterpolator mLinearInterpolator = new LinearInterpolator();
+    private static final float ENTRY_START_SCALE_RATIO = 0.86f;
+    private static final float EXIT_END_SCALE_RATIO = 0.88f;
+    private static final float EXIT_TRANSLATE_Y_DP = 10f;
 
     static final Interpolator INTERPOLATOR_EMPHASIZED_DECELERATE =
             new PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f);
-    static final Interpolator INTERPOLATOR_EXIT =
+    static final Interpolator INTERPOLATOR_FULLSCREEN_EXPAND =
             new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f);
-    static final Interpolator INTERPOLATOR_MODE_CHANGING =
-            new PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f);
-    static final Interpolator INTERPOLATOR_SCALE_SMOOTH =
-            new PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f);
+    static final Interpolator INTERPOLATOR_EXIT_SCALE =
+            new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f);
+    static final Interpolator INTERPOLATOR_EXIT_ALPHA =
+            new PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f);
+    static final Interpolator INTERPOLATOR_SNAPSHOT_FADE =
+            new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f);
     static final Interpolator INTERPOLATOR_LAUNCH_FROM_RECENTS =
             new PathInterpolator(0.18f, 0.0f, 0.12f, 1.0f);
 
+    /** Silky near-critically-damped spring for Mini -> Pinned shrink-and-glide. */
+    static final Interpolator INTERPOLATOR_SPRING_TO_PINNED =
+            new SpringInterpolator(0.90f, 9.0f);
+    /** Lively expressive spring (~1.9% gentle overshoot) for Pinned -> Mini restore pop-out. */
+    static final Interpolator INTERPOLATOR_SPRING_TO_MINI =
+            new SpringInterpolator(0.78f, 8.5f);
+
     private final Context mContext;
     private float mTransitionAnimationScaleSetting = 1.0f;
+
+    /**
+     * Analytical normalized damped harmonic oscillator interpolator ({@code g(0) = 0, g(1) = 1}).
+     * Produces genuine spring physics while keeping deterministic duration aligned with
+     * {@code transition_animation_scale}.
+     */
+    static final class SpringInterpolator implements Interpolator {
+        private final double mZeta;
+        private final double mOmega;
+        private final double mOmegaD;
+        private final double mZetaRatio;
+        private final double mEndNorm;
+
+        SpringInterpolator(float dampingRatio, float omega) {
+            mZeta = Math.max(0.1, Math.min(0.995, dampingRatio));
+            mOmega = Math.max(1.0, omega);
+            final double oneMinusZ2 = Math.sqrt(1.0 - mZeta * mZeta);
+            mOmegaD = mOmega * oneMinusZ2;
+            mZetaRatio = mZeta / oneMinusZ2;
+            final double rawEnd = evaluateRaw(1.0);
+            mEndNorm = rawEnd > 1e-4 ? rawEnd : 1.0;
+        }
+
+        private double evaluateRaw(double t) {
+            final double decay = Math.exp(-mZeta * mOmega * t);
+            return 1.0 - decay * (Math.cos(mOmegaD * t) + mZetaRatio * Math.sin(mOmegaD * t));
+        }
+
+        @Override
+        public float getInterpolation(float input) {
+            if (input <= 0.0f) {
+                return 0.0f;
+            }
+            if (input >= 1.0f) {
+                return 1.0f;
+            }
+            return (float) (evaluateRaw(input) / mEndNorm);
+        }
+    }
 
     /** Bundles an {@link Animation} together with its synchronized corner-radius curve. */
     static final class BuiltAnimation {
@@ -76,6 +126,9 @@ final class PopUpViewTransitionAnimationSpec {
         final long cornerDuration;
         final float startCornerRadius;
         final float endCornerRadius;
+        final float startVisualScale;
+        final float endVisualScale;
+        final boolean scaleCompensateCornerRadius;
 
         BuiltAnimation(
                 Animation animation,
@@ -83,11 +136,27 @@ final class PopUpViewTransitionAnimationSpec {
                 long cornerDuration,
                 float startCornerRadius,
                 float endCornerRadius) {
+            this(animation, cornerInterpolator, cornerDuration, startCornerRadius, endCornerRadius,
+                    1.0f, 1.0f, false);
+        }
+
+        BuiltAnimation(
+                Animation animation,
+                Interpolator cornerInterpolator,
+                long cornerDuration,
+                float startCornerRadius,
+                float endCornerRadius,
+                float startVisualScale,
+                float endVisualScale,
+                boolean scaleCompensateCornerRadius) {
             this.animation = animation;
             this.cornerInterpolator = cornerInterpolator;
             this.cornerDuration = cornerDuration;
             this.startCornerRadius = startCornerRadius;
             this.endCornerRadius = endCornerRadius;
+            this.startVisualScale = startVisualScale;
+            this.endVisualScale = endVisualScale;
+            this.scaleCompensateCornerRadius = scaleCompensateCornerRadius;
         }
     }
 
@@ -103,13 +172,17 @@ final class PopUpViewTransitionAnimationSpec {
         return ScreenDecorationsUtils.getWindowCornerRadius(mContext);
     }
 
+    private float dpToPx(float dp) {
+        return dp * mContext.getResources().getDisplayMetrics().density;
+    }
+
     private long scaledDuration(long baseMs) {
         return Math.max(0L, (long) (baseMs * mTransitionAnimationScaleSetting));
     }
 
     /**
-     * Elastic entry animation for {@code TRANSIT_OPEN} / {@code TRANSIT_TO_FRONT}:
-     * scales {@code 0.85 -> 1.0} (relative to target Pop-Up scale) around window center with
+     * Expressive entry animation for {@code TRANSIT_OPEN} / {@code TRANSIT_TO_FRONT}:
+     * scales {@code 0.86 -> 1.0} (relative to target Pop-Up scale) around window center with
      * smooth alpha fade-in and synchronized corner radius.
      */
     BuiltAnimation createEntryAnimation(
@@ -138,9 +211,9 @@ final class PopUpViewTransitionAnimationSpec {
                 ? liveStart.pos.y
                 : endY + (cropH * (endScale - startScale)) * 0.5f;
 
-        final AlphaAnimation alpha = new AlphaAnimation(liveStart != null ? 0.6f : 0.0f, 1.0f);
+        final AlphaAnimation alpha = new AlphaAnimation(liveStart != null ? 0.65f : 0.0f, 1.0f);
         alpha.setInterpolator(INTERPOLATOR_EMPHASIZED_DECELERATE);
-        alpha.setDuration(Math.max(1L, (long) (duration * 0.65f)));
+        alpha.setDuration(Math.max(1L, (long) (duration * 0.60f)));
         set.addAnimation(alpha);
 
         final ScaleAnimation scale = new ScaleAnimation(startScale, endScale, startScale, endScale);
@@ -158,13 +231,14 @@ final class PopUpViewTransitionAnimationSpec {
         set.initialize(0, 0, appW, appH);
 
         final float endRadius = pv.mEndCornerRadius;
-        final float startRadius = liveStart != null ? liveStart.cornerRadius : endRadius * 0.85f;
+        final float startRadius = liveStart != null ? liveStart.cornerRadius : endRadius * 0.88f;
         return new BuiltAnimation(
                 set, INTERPOLATOR_EMPHASIZED_DECELERATE, duration, startRadius, endRadius);
     }
 
     /**
-     * Smooth shrink + fade-out exit animation for {@code TRANSIT_CLOSE} / {@code TRANSIT_TO_BACK}.
+     * Smooth shrink + gentle settle + accelerated fade-out exit animation for
+     * {@code TRANSIT_CLOSE} / {@code TRANSIT_TO_BACK}.
      */
     BuiltAnimation createFadeOutAnimation(
             @NonNull TransitionInfo.Change change,
@@ -186,20 +260,21 @@ final class PopUpViewTransitionAnimationSpec {
         final float startX = liveStart != null ? liveStart.pos.x : pv.mStartPos.x;
         final float startY = liveStart != null ? liveStart.pos.y : pv.mStartPos.y;
         final float endX = startX + (cropW * (startScale - endScale)) * 0.5f;
-        final float endY = startY + (cropH * (startScale - endScale)) * 0.5f;
+        final float endY = startY + (cropH * (startScale - endScale)) * 0.5f
+                + dpToPx(EXIT_TRANSLATE_Y_DP);
 
         final AlphaAnimation alpha = new AlphaAnimation(1.0f, 0.0f);
-        alpha.setInterpolator(INTERPOLATOR_EXIT);
-        alpha.setDuration(duration);
+        alpha.setInterpolator(INTERPOLATOR_EXIT_ALPHA);
+        alpha.setDuration(Math.max(1L, (long) (duration * 0.90f)));
         set.addAnimation(alpha);
 
         final ScaleAnimation scale = new ScaleAnimation(startScale, endScale, startScale, endScale);
-        scale.setInterpolator(INTERPOLATOR_EXIT);
+        scale.setInterpolator(INTERPOLATOR_EXIT_SCALE);
         scale.setDuration(duration);
         set.addAnimation(scale);
 
         final TranslateAnimation translate = new TranslateAnimation(startX, endX, startY, endY);
-        translate.setInterpolator(INTERPOLATOR_EXIT);
+        translate.setInterpolator(INTERPOLATOR_EXIT_SCALE);
         translate.setDuration(duration);
         set.addAnimation(translate);
 
@@ -208,7 +283,7 @@ final class PopUpViewTransitionAnimationSpec {
         set.initialize(0, 0, appW, appH);
 
         final float radius = liveStart != null ? liveStart.cornerRadius : pv.mStartCornerRadius;
-        return new BuiltAnimation(set, INTERPOLATOR_EXIT, duration, radius, radius);
+        return new BuiltAnimation(set, INTERPOLATOR_EXIT_SCALE, duration, radius, radius);
     }
 
     BuiltAnimation createLaunchFromRecentsAnimation(
@@ -246,30 +321,60 @@ final class PopUpViewTransitionAnimationSpec {
         set.initialize(0, 0, pv.mAppBounds.width(), pv.mAppBounds.height());
 
         return new BuiltAnimation(
-                set, INTERPOLATOR_LAUNCH_FROM_RECENTS, duration, pv.mEndCornerRadius, pv.mEndCornerRadius);
+                set, INTERPOLATOR_LAUNCH_FROM_RECENTS, duration,
+                pv.mEndCornerRadius, pv.mEndCornerRadius);
     }
 
     /**
-     * Mode-change animation (Mini <-> Pinned <-> Fullscreen) with corner radius synchronized to
-     * the exact same curve and duration as the scale animation.
+     * Direction-aware mode-change animation (Mini -> Pinned, Pinned -> Mini, Pop-Up -> Fullscreen)
+     * with tailored spring/decelerate curves and visual-space corner-radius compensation so
+     * rounded corners stay razor-sharp across dramatic scale changes.
      */
     BuiltAnimation createModeChangeAnimation(
             @NonNull TransitionInfo.Change change,
             @Nullable PopUpViewTransitionAnimationRunner.LiveFrame liveStart) {
         final TransitionInfo.Change.PopUpView pv = change.mPopUpView;
         final float startScale = liveStart != null && liveStart.scale > 0f
-                ? liveStart.scale : pv.mStartScale;
-        final float endScale = pv.mEndScale;
+                ? liveStart.scale
+                : (pv.mStartScale > 0f ? pv.mStartScale : 1.0f);
+        final float endScale = pv.mEndScale > 0f ? pv.mEndScale : 1.0f;
         final float startX = liveStart != null ? liveStart.pos.x : pv.mStartPos.x;
         final float startY = liveStart != null ? liveStart.pos.y : pv.mStartPos.y;
         final float startRadius = liveStart != null ? liveStart.cornerRadius : pv.mStartCornerRadius;
-        final float endRadius = pv.mEndCornerRadius == 0f
+
+        final RunningTaskInfo taskInfo = change.getTaskInfo();
+        final int targetMode = taskInfo != null ? taskInfo.getWindowingMode() : 0;
+        final boolean isToPinned = WindowConfiguration.isPinnedExtWindowMode(targetMode);
+        final boolean isToMini = WindowConfiguration.isMiniExtWindowMode(targetMode);
+        final boolean isToFullscreen = !WindowConfiguration.isPopUpWindowMode(targetMode)
+                || (pv.mEndCornerRadius == 0f && endScale >= 0.99f);
+
+        final float endRadius = isToFullscreen && pv.mEndCornerRadius == 0f
                 ? getDisplayCornerRadius() : pv.mEndCornerRadius;
 
-        final AnimationSet set = new AnimationSet(false);
-        final Interpolator primaryCurve = INTERPOLATOR_MODE_CHANGING;
-        final long primaryDuration = scaledDuration(ANIMATION_DURATION_MODE_CHANGING);
+        final Interpolator primaryCurve;
+        final Interpolator cornerCurve;
+        final long primaryDuration;
+        if (isToFullscreen) {
+            primaryCurve = INTERPOLATOR_FULLSCREEN_EXPAND;
+            cornerCurve = INTERPOLATOR_FULLSCREEN_EXPAND;
+            primaryDuration = scaledDuration(ANIMATION_DURATION_TO_FULLSCREEN);
+        } else if (isToPinned) {
+            primaryCurve = INTERPOLATOR_SPRING_TO_PINNED;
+            cornerCurve = INTERPOLATOR_FULLSCREEN_EXPAND;
+            primaryDuration = scaledDuration(ANIMATION_DURATION_TO_PINNED);
+        } else if (isToMini && endScale > startScale) {
+            // Pinned -> Mini restore: lively expressive spring pop-out.
+            primaryCurve = INTERPOLATOR_SPRING_TO_MINI;
+            cornerCurve = INTERPOLATOR_FULLSCREEN_EXPAND;
+            primaryDuration = scaledDuration(ANIMATION_DURATION_TO_MINI);
+        } else {
+            primaryCurve = INTERPOLATOR_EMPHASIZED_DECELERATE;
+            cornerCurve = INTERPOLATOR_EMPHASIZED_DECELERATE;
+            primaryDuration = scaledDuration(ANIMATION_DURATION_TO_MINI);
+        }
 
+        final AnimationSet set = new AnimationSet(false);
         final ScaleAnimation scale = new ScaleAnimation(startScale, endScale, startScale, endScale);
         scale.setInterpolator(primaryCurve);
         scale.setDuration(primaryDuration);
@@ -284,114 +389,92 @@ final class PopUpViewTransitionAnimationSpec {
         set.setDuration(primaryDuration);
         set.initialize(0, 0, pv.mAppBounds.width(), pv.mAppBounds.height());
 
-        return new BuiltAnimation(set, primaryCurve, primaryDuration, startRadius, endRadius);
+        return new BuiltAnimation(
+                set, cornerCurve, primaryDuration,
+                startRadius, endRadius,
+                startScale, endScale,
+                /* scaleCompensateCornerRadius= */ true);
     }
 
     /**
-     * Drag-to-fullscreen bounds change adapters with snapshot cross-fade AND synchronized
-     * corner-radius interpolation from {@code miniCornerRadius -> displayCornerRadius}.
+     * Distortion-free drag-to-fullscreen expansion adapters with uniform cover scale, live crop,
+     * visual-space corner-radius morph ({@code miniVisualRadius -> displayCornerRadius}), and
+     * smooth snapshot cross-fade in the first ~35% of expansion.
      */
     List<PopUpViewTransitionAnimationAdapter> createChangeAnimationAdapters(
             @NonNull TransitionInfo info,
             @NonNull SurfaceControl.Transaction startT,
             @Nullable PopUpViewTransitionAnimationRunner.LiveFrame liveStart) {
         final List<PopUpViewTransitionAnimationAdapter> adapters = new ArrayList<>();
-        final Rect unionRect = new Rect();
         final float displayCornerRadius = getDisplayCornerRadius();
+        final long expandDuration = scaledDuration(CHANGE_ANIMATION_DURATION);
+        final long fadeOffset = scaledDuration(CHANGE_ANIMATION_FADE_OFFSET);
+        final long fadeDuration = scaledDuration(CHANGE_ANIMATION_FADE_DURATION);
 
         for (TransitionInfo.Change change : info.getChanges()) {
             if (change.getMode() == TRANSIT_CHANGE
                     && !change.getStartAbsBounds().equals(change.getEndAbsBounds())) {
-                unionRect.union(change.getStartAbsBounds());
-                unionRect.union(change.getEndAbsBounds());
-                final Animation[] animations = createChangeBoundsAnimations(change, unionRect);
+                final Rect endAbsBounds = change.getEndAbsBounds();
+                final Rect startDragBounds = new Rect(
+                        (change.mPopUpView == null
+                                || change.mPopUpView.mStartDragBounds.isEmpty())
+                                ? change.getStartAbsBounds()
+                                : change.mPopUpView.mStartDragBounds);
+                if (liveStart != null && liveStart.scale > 0f && !change.getStartAbsBounds().isEmpty()) {
+                    final int liveW = Math.max(1,
+                            Math.round(change.getStartAbsBounds().width() * liveStart.scale));
+                    final int liveH = Math.max(1,
+                            Math.round(change.getStartAbsBounds().height() * liveStart.scale));
+                    startDragBounds.set(
+                            liveStart.pos.x, liveStart.pos.y,
+                            liveStart.pos.x + liveW, liveStart.pos.y + liveH);
+                }
+
+                final float widthRatio = (float) startDragBounds.width()
+                        / Math.max(1, endAbsBounds.width());
+                final float heightRatio = (float) startDragBounds.height()
+                        / Math.max(1, endAbsBounds.height());
+                final float coverStartScale = Math.max(0.15f,
+                        Math.min(1.0f, Math.max(widthRatio, heightRatio)));
+
                 final SurfaceControl snapshotLeash = getOrCreateScreenshot(change, startT);
                 final TransitionInfo.Root root = TransitionUtil.getRootFor(change, info);
                 if (snapshotLeash != null) {
+                    final Rect startTaskBounds = change.getStartAbsBounds();
+                    final int snapW = !startTaskBounds.isEmpty()
+                            ? startTaskBounds.width() : startDragBounds.width();
+                    final int snapH = !startTaskBounds.isEmpty()
+                            ? startTaskBounds.height() : startDragBounds.height();
                     adapters.add(new PopUpViewTransitionAnimationAdapter.SnapshotAdapter(
-                            animations[0], change, snapshotLeash));
+                            change, snapshotLeash, startDragBounds, endAbsBounds,
+                            snapW, snapH, coverStartScale,
+                            INTERPOLATOR_FULLSCREEN_EXPAND, expandDuration,
+                            INTERPOLATOR_SNAPSHOT_FADE, fadeOffset, fadeDuration));
                 } else {
                     Slog.w(TAG, "No snapshot leash for drag-exit change=" + change);
                 }
 
-                final float startRadius = liveStart != null
+                final float startLocalRadius = liveStart != null
                         ? liveStart.cornerRadius
                         : (change.mPopUpView != null ? change.mPopUpView.mStartCornerRadius : 0f);
+                final float startMiniScale = liveStart != null && liveStart.scale > 0f
+                        ? liveStart.scale
+                        : (change.mPopUpView != null && change.mPopUpView.mStartScale > 0f
+                                ? change.mPopUpView.mStartScale
+                                : Math.min(widthRatio, heightRatio));
+                final float startVisualRadius = Math.max(0f, startLocalRadius * startMiniScale);
                 final float endRadius = (change.mPopUpView != null
                         && change.mPopUpView.mEndCornerRadius > 0f)
                         ? change.mPopUpView.mEndCornerRadius
                         : displayCornerRadius;
-                final long radiusDuration = scaledDuration(CHANGE_ANIMATION_DURATION);
 
                 adapters.add(new PopUpViewTransitionAnimationAdapter.BoundsChangeAdapter(
-                        animations[1], change, root,
-                        INTERPOLATOR_MODE_CHANGING, radiusDuration, startRadius, endRadius));
+                        change, root, startDragBounds, coverStartScale,
+                        INTERPOLATOR_FULLSCREEN_EXPAND, expandDuration,
+                        startVisualRadius, endRadius, snapshotLeash != null));
             }
         }
         return adapters;
-    }
-
-    private Animation[] createChangeBoundsAnimations(
-            @NonNull TransitionInfo.Change change, @NonNull Rect unionRect) {
-        final Rect endAbsBounds = change.getEndAbsBounds();
-        final Rect startDragBounds = (change.mPopUpView == null
-                || change.mPopUpView.mStartDragBounds.isEmpty())
-                ? change.getStartAbsBounds()
-                : change.mPopUpView.mStartDragBounds;
-
-        final float widthRatio = Math.max(0.05f,
-                (float) startDragBounds.width() / Math.max(1, endAbsBounds.width()));
-        final float heightRatio = Math.max(0.05f,
-                (float) startDragBounds.height() / Math.max(1, endAbsBounds.height()));
-        final float invWidth = 1.0f / widthRatio;
-        final float invHeight = 1.0f / heightRatio;
-
-        final long duration = scaledDuration(CHANGE_ANIMATION_DURATION);
-
-        // Snapshot fade-out
-        final AnimationSet snapshotSet = new AnimationSet(false);
-        final AlphaAnimation fadeOut = new AlphaAnimation(1.0f, 0.0f);
-        fadeOut.setInterpolator(mLinearInterpolator);
-        fadeOut.setDuration(scaledDuration(CHANGE_ANIMATION_FADE_DURATION));
-        fadeOut.setStartOffset(scaledDuration(CHANGE_ANIMATION_FADE_OFFSET));
-        snapshotSet.addAnimation(fadeOut);
-
-        final ScaleAnimation snapScale =
-                new ScaleAnimation(invWidth, invWidth, invHeight, invHeight);
-        snapScale.setInterpolator(INTERPOLATOR_SCALE_SMOOTH);
-        snapScale.setDuration(duration);
-        snapshotSet.addAnimation(snapScale);
-        snapshotSet.initialize(startDragBounds.width(), startDragBounds.height(),
-                endAbsBounds.width(), endAbsBounds.height());
-
-        // Target task bounds expansion
-        final AnimationSet targetSet = new AnimationSet(false);
-        final ScaleAnimation targetScale =
-                new ScaleAnimation(widthRatio, 1.0f, heightRatio, 1.0f);
-        targetScale.setInterpolator(INTERPOLATOR_EMPHASIZED_DECELERATE);
-        targetScale.setDuration(duration);
-        targetSet.addAnimation(targetScale);
-
-        final TranslateAnimation translate = new TranslateAnimation(
-                startDragBounds.left - endAbsBounds.left, 0.0f,
-                startDragBounds.top - endAbsBounds.top, 0.0f);
-        translate.setInterpolator(INTERPOLATOR_MODE_CHANGING);
-        translate.setDuration(duration);
-        targetSet.addAnimation(translate);
-
-        final Rect startRect = new Rect(startDragBounds);
-        final Rect endRect = new Rect(endAbsBounds);
-        startRect.offsetTo(0, 0);
-        endRect.offsetTo(0, 0);
-        final ClipRectAnimation clipAnim = new ClipRectAnimation(startRect, endRect);
-        clipAnim.setInterpolator(INTERPOLATOR_MODE_CHANGING);
-        clipAnim.setDuration(duration);
-        targetSet.addAnimation(clipAnim);
-
-        targetSet.initialize(startDragBounds.width(), startDragBounds.height(),
-                unionRect.width(), unionRect.height());
-
-        return new Animation[] { snapshotSet, targetSet };
     }
 
     @Nullable

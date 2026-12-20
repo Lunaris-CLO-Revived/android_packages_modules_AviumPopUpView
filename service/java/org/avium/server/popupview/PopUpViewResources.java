@@ -192,6 +192,26 @@ final class PopUpViewResources {
         return getDimenPx("pinned_window_dismiss_gradient_bg_height", 80f);
     }
 
+    int getEdgeDockPillWidth() {
+        return getDimenPx("edge_dock_pill_width", 36f);
+    }
+
+    int getEdgeDockPillHeight() {
+        return getDimenPx("edge_dock_pill_height", 80f);
+    }
+
+    int getEdgeDockPillCornerRadius() {
+        return getDimenPx("edge_dock_pill_corner_radius", 18f);
+    }
+
+    int getEdgeDockPillShadowPad() {
+        return getDimenPx("edge_dock_pill_shadow_pad", 18f);
+    }
+
+    int getEdgeDockPillIconSize() {
+        return getDimenPx("edge_dock_pill_icon_size", 20f);
+    }
+
     int getDefaultSingleTapAction() {
         return getInteger("config_popUpView_defaultSingleTapAction",
                 PopUpViewConstants.TAP_ACTION_PIN_WINDOW);

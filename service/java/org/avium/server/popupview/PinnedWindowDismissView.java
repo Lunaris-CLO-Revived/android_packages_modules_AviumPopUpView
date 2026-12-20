@@ -24,27 +24,29 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewPropertyAnimator;
 import android.view.WindowManager;
+import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
 /**
- * Dismiss-zone hint view shown while dragging a Pinned Pop-Up View.
- * Inflates its layout from the APEX-bundled {@code AviumPopUpViewRes} APK into {@code this}
- * to avoid cross-ClassLoader inflation issues.
+ * Dismiss-zone hint view shown while dragging a Pinned Pop-Up View, with interactive scale pop
+ * feedback when the dragged window enters or leaves the top dismiss target.
  */
 final class PinnedWindowDismissView extends FrameLayout {
 
     private static final String TAG = "PinnedWindowDismissView";
 
-    private static final long ANIMATION_START_DELAY_SHOW = 100L;
+    private static final long ANIMATION_START_DELAY_SHOW = 70L;
     private static final long ANIMATION_START_DELAY_HIDE = 0L;
-    private static final long DEFAULT_FADE_DURATION = 300L;
-    private static final long DEFAULT_FADE_DURATION_DISMISS = 150L;
+    private static final long DEFAULT_FADE_DURATION = 240L;
+    private static final long DEFAULT_FADE_DURATION_DISMISS = 160L;
     private static final float ALPHA_CUTOFF_THRESHOLD = 0.001f;
 
     private static final TimeInterpolator DEFAULT_INTERPOLATOR =
-            new PathInterpolator(0.17f, 0.0f, 0.83f, 1.0f);
+            new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f);
+    private static final TimeInterpolator TARGET_POP_INTERPOLATOR =
+            new OvershootInterpolator(1.6f);
 
     private final WindowManager mWindowManager;
     private final Runnable mFadeAnimationEndRunnable;
@@ -53,6 +55,7 @@ final class PinnedWindowDismissView extends FrameLayout {
     private ImageView mButtonView;
     private boolean mAddedToWm = false;
     private boolean mIsVisible = false;
+    private boolean mButtonSelected = false;
     private Handler mHandler;
     private ViewPropertyAnimator mCurrentAnimation;
     private WindowManager.LayoutParams mWmLayoutParams;
@@ -124,6 +127,20 @@ final class PinnedWindowDismissView extends FrameLayout {
                 return;
             }
         }
+        if (mButtonView != null) {
+            mButtonView.animate().cancel();
+            mButtonView.setScaleX(0.82f);
+            mButtonView.setScaleY(0.82f);
+            mButtonView.setTranslationY(-16f);
+            mButtonView.animate()
+                    .scaleX(1.0f)
+                    .scaleY(1.0f)
+                    .translationY(0f)
+                    .setStartDelay(ANIMATION_START_DELAY_SHOW)
+                    .setDuration(DEFAULT_FADE_DURATION)
+                    .setInterpolator(DEFAULT_INTERPOLATOR)
+                    .start();
+        }
         animateToVisibility(true, ANIMATION_START_DELAY_SHOW, DEFAULT_FADE_DURATION);
     }
 
@@ -140,6 +157,19 @@ final class PinnedWindowDismissView extends FrameLayout {
             return;
         }
         PopUpViewLogger.d(TAG, "start hideOnScreen isDismiss=" + isDismiss);
+        mButtonSelected = false;
+        if (mButtonView != null) {
+            mButtonView.setSelected(false);
+            mButtonView.animate().cancel();
+            mButtonView.animate()
+                    .scaleX(0.84f)
+                    .scaleY(0.84f)
+                    .translationY(0f)
+                    .setStartDelay(0L)
+                    .setDuration(isDismiss ? DEFAULT_FADE_DURATION_DISMISS : DEFAULT_FADE_DURATION)
+                    .setInterpolator(DEFAULT_INTERPOLATOR)
+                    .start();
+        }
         animateToVisibility(false,
                 isDismiss ? ANIMATION_START_DELAY_HIDE : 0L,
                 isDismiss ? DEFAULT_FADE_DURATION_DISMISS : DEFAULT_FADE_DURATION);
@@ -164,13 +194,28 @@ final class PinnedWindowDismissView extends FrameLayout {
     }
 
     void setButtonSelected(boolean selected) {
-        if (mButtonView != null) {
+        if (mButtonView != null && mButtonSelected != selected) {
+            mButtonSelected = selected;
             mButtonView.setSelected(selected);
+            if (selected) {
+                PopUpWindowController.getInstance().triggerVibrate();
+            }
+            mButtonView.animate().cancel();
+            final float targetScale = selected ? 1.18f : 1.0f;
+            mButtonView.animate()
+                    .scaleX(targetScale)
+                    .scaleY(targetScale)
+                    .translationY(0f)
+                    .setStartDelay(0L)
+                    .setDuration(selected ? 210L : 170L)
+                    .setInterpolator(selected ? TARGET_POP_INTERPOLATOR : DEFAULT_INTERPOLATOR)
+                    .start();
         }
     }
 
     void reset() {
         mIsVisible = false;
+        mButtonSelected = false;
         if (mCurrentAnimation != null) {
             mCurrentAnimation.cancel();
             mCurrentAnimation = null;
