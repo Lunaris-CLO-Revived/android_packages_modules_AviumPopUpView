@@ -43,6 +43,7 @@ public final class PopUpViewConstants {
     // Freeform backend constants (shared with Singularity / Launcher3 / LMOFreeform)
     public static final int FREEFORM_BACKEND_LMO = 0;
     public static final int FREEFORM_BACKEND_AVIUM = 1;
+    public static final int FREEFORM_BACKEND_NATIVE = 2;
 
     // Tap action constants for DimmerWindow
     public static final int TAP_ACTION_PIN_WINDOW = 0;
