@@ -6,7 +6,10 @@
 
 package org.avium.server.popupview;
 
+import static org.avium.server.popupview.PopUpViewConstants.FREEFORM_BACKEND_AVIUM;
+import static org.avium.server.popupview.PopUpViewConstants.FREEFORM_BACKEND_LMO;
 import static org.avium.server.popupview.PopUpViewConstants.SETTING_DOUBLE_TAP_ACTION;
+import static org.avium.server.popupview.PopUpViewConstants.SETTING_FREEFORM_BACKEND;
 import static org.avium.server.popupview.PopUpViewConstants.SETTING_NOTIFICATION_BLACKLIST;
 import static org.avium.server.popupview.PopUpViewConstants.SETTING_SINGLE_TAP_ACTION;
 
@@ -44,6 +47,22 @@ final class PopUpSettingsConfig {
 
     private volatile int mSingleTapAction = PopUpViewConstants.TAP_ACTION_PIN_WINDOW;
     private volatile int mDoubleTapAction = PopUpViewConstants.TAP_ACTION_EXIT;
+    private volatile int mFreeformBackend = FREEFORM_BACKEND_LMO;
+
+    boolean isAviumFreeformSelected() {
+        return mFreeformBackend == FREEFORM_BACKEND_AVIUM;
+    }
+
+    private void updateFreeformBackend() {
+        if (mContext == null) {
+            return;
+        }
+        mFreeformBackend = Settings.System.getIntForUser(
+                mContext.getContentResolver(),
+                SETTING_FREEFORM_BACKEND,
+                FREEFORM_BACKEND_LMO,
+                UserHandle.USER_CURRENT);
+    }
 
     private PopUpSettingsConfig() {}
 
@@ -127,10 +146,12 @@ final class PopUpSettingsConfig {
             mHandler.post(() -> {
                 updateNotificationBlacklist();
                 updateTapActions();
+                updateFreeformBackend();
             });
         } else {
             updateNotificationBlacklist();
             updateTapActions();
+            updateFreeformBackend();
         }
     }
 
@@ -155,6 +176,9 @@ final class PopUpSettingsConfig {
             resolver.registerContentObserver(
                     Settings.System.getUriFor(SETTING_DOUBLE_TAP_ACTION),
                     false, this, UserHandle.USER_ALL);
+            resolver.registerContentObserver(
+                    Settings.System.getUriFor(SETTING_FREEFORM_BACKEND),
+                    false, this, UserHandle.USER_ALL);
         }
 
         @Override
@@ -169,6 +193,9 @@ final class PopUpSettingsConfig {
                 case SETTING_SINGLE_TAP_ACTION:
                 case SETTING_DOUBLE_TAP_ACTION:
                     updateTapActions();
+                    break;
+                case SETTING_FREEFORM_BACKEND:
+                    updateFreeformBackend();
                     break;
             }
         }

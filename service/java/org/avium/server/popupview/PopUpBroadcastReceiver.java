@@ -78,6 +78,10 @@ final class PopUpBroadcastReceiver extends BroadcastReceiver {
         if (action == null) {
             return;
         }
+        if (!PopUpSettingsConfig.getInstance().isAviumFreeformSelected()) {
+            PopUpViewLogger.d(TAG, "return: LMO Freeform backend is selected");
+            return;
+        }
         final String packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME);
         if (TextUtils.isEmpty(packageName)) {
             return;
