@@ -8,6 +8,7 @@ package org.avium.server.popupview;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.ActivityOptions;
+import android.app.WindowConfiguration;
 import android.view.IWindow;
 import android.view.InsetsState;
 import static android.view.WindowManager.TRANSIT_TO_FRONT;
@@ -283,11 +284,23 @@ final class PopUpViewManagerImpl implements PopUpViewManagerInternal {
     @Override
     @Nullable
     public TransitionData getPopUpViewTransitionData(@NonNull Object container) {
-        if (!mBridge.isRootTask(container)) {
+        if (!mBridge.isTask(container)) {
             return null;
         }
-        final TaskPopUpState state = TaskPopUpState.get(mBridge, container);
-        return state != null ? state.getPopUpViewTransitionData() : null;
+        if (mBridge.isRootTask(container)) {
+            final TaskPopUpState state = TaskPopUpState.get(mBridge, container);
+            return state != null ? state.getPopUpViewTransitionData() : null;
+        }
+        // Child leaf tasks can be promoted directly into a shell transition while still
+        // parented under a Pop-Up root task; mirror the root task's live geometry so
+        // WMShell never animates the child leash at fullscreen (0,0) scale 1.0.
+        final Object rootTask = mBridge.getRootTask(container);
+        if (rootTask == null || rootTask == container
+                || !WindowConfiguration.isPopUpWindowMode(mBridge.getWindowingMode(rootTask))) {
+            return null;
+        }
+        final TaskPopUpState state = TaskPopUpState.get(mBridge, rootTask);
+        return state != null ? state.peekPopUpViewTransitionData() : null;
     }
 
     @Override

@@ -209,13 +209,23 @@ final class PopUpViewTransitionAnimationRunner {
             final TransitionInfo.Root root = TransitionUtil.getRootFor(change, info);
             final Point rootOffset = root != null ? root.getOffset() : null;
 
+            final TransitionInfo.Change.PopUpView pv = change.mPopUpView;
+            if (pv != null && pv.mEndScale < 0f) {
+                if (change.getLeash().isValid()) {
+                    startT.setAlpha(change.getLeash(), 0.0f);
+                }
+                continue;
+            }
+            final boolean hasPopUpGeometry =
+                    pv != null && (pv.mStartScale > 0f || pv.mEndScale > 0f);
+
             final boolean isLaunchFromRecents =
                     (popUpFlags & FLAG_LAUNCH_POP_UP_VIEW_FROM_RECENTS) != 0
                             && (mode == TRANSIT_CHANGE
                                     || mode == TRANSIT_TO_FRONT
                                     || mode == TRANSIT_OPEN)
-                            && change.mPopUpView != null
-                            && change.mPopUpView.mEndScale > 0.0f;
+                            && pv != null
+                            && pv.mEndScale > 0.0f;
             if (isLaunchFromRecents) {
                 if (DEBUG_POP_UP) {
                     Slog.d(TAG, "createAnimationAdapters: launch from recents mode=" + mode);
@@ -224,6 +234,9 @@ final class PopUpViewTransitionAnimationRunner {
                         mAnimationSpec.createLaunchFromRecentsAnimation(change, liveStart);
                 adapters.add(buildAdapter(built, change, rootOffset));
             } else if (mode == TRANSIT_OPEN || mode == TRANSIT_TO_FRONT) {
+                if (pv == null || (!hasPopUpGeometry && liveStart == null)) {
+                    continue;
+                }
                 if (DEBUG_POP_UP) {
                     Slog.d(TAG, "createAnimationAdapters: entry animation mode=" + mode);
                 }
@@ -231,6 +244,9 @@ final class PopUpViewTransitionAnimationRunner {
                         mAnimationSpec.createEntryAnimation(change, liveStart);
                 adapters.add(buildAdapter(built, change, rootOffset));
             } else if (mode == TRANSIT_CLOSE || mode == TRANSIT_TO_BACK) {
+                if (pv == null || (!hasPopUpGeometry && liveStart == null)) {
+                    continue;
+                }
                 if (DEBUG_POP_UP) {
                     Slog.d(TAG, "createAnimationAdapters: exit animation mode=" + mode);
                 }
@@ -245,6 +261,9 @@ final class PopUpViewTransitionAnimationRunner {
                     adapters.addAll(
                             mAnimationSpec.createChangeAnimationAdapters(info, startT, liveStart));
                 } else {
+                    if (pv == null || (!hasPopUpGeometry && liveStart == null)) {
+                        continue;
+                    }
                     if (DEBUG_POP_UP) {
                         Slog.d(TAG, "createAnimationAdapters: mode change");
                     }

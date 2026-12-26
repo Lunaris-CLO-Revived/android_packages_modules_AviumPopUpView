@@ -134,6 +134,8 @@ final class TopActivityRecorder {
                 } else {
                     mTopPinnedWindowActivity = new ActivityInfo(comp, pkg, actTask, isHome);
                 }
+            } else {
+                mTopPinnedWindowActivity = null;
             }
             if (mTopPinnedWindowActivity != null && mTopPinnedWindowActivity.task != null) {
                 PinnedWindowOverlayController.getInstance().setTask(mTopPinnedWindowActivity.task);

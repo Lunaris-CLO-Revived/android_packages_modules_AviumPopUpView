@@ -109,6 +109,7 @@ final class PinnedWindowOverlayController {
         int taskWidth;
         int taskHeight;
         float scale;
+        boolean forDockedPill;
     }
 
     private static final class DockedPillSpec {
@@ -242,20 +243,20 @@ final class PinnedWindowOverlayController {
 
     void setTask(@Nullable Object task) {
         PopUpViewLogger.d(TAG, "setTask: " + (task != null ? task : "null"));
-        if (mTask == task) {
+        if (mTask == task && (task != null || mView == null)) {
             return;
         }
         mOverlayGeneration++;
         mHandler.removeMessages(MSG_UPDATE_OVERLAY_POSITION);
         mHandler.removeMessages(MSG_ENTER_DOCKED_PILL);
         mHandler.removeMessages(MSG_EXIT_DOCKED_PILL);
-        if (task == null && mTask != null) {
+        if (task == null) {
             mHandler.removeMessages(MSG_ADD_OVERLAY_WINDOW);
             mHandler.removeMessages(MSG_UPDATE_OVERLAY_WINDOW);
             mHandler.removeMessages(MSG_HIDE_OVERLAY_WINDOW);
             mHandler.sendEmptyMessage(MSG_REMOVE_OVERLAY_WINDOW);
             hideDismissView(false);
-        } else if (task != null) {
+        } else {
             mHandler.removeMessages(MSG_REMOVE_OVERLAY_WINDOW);
             mHandler.removeMessages(MSG_HIDE_OVERLAY_WINDOW);
         }
@@ -268,7 +269,9 @@ final class PinnedWindowOverlayController {
         mDockedVerticalDrag = false;
         mDockedPullTriggered = false;
         mDockIconLoadGen.incrementAndGet();
-        updateWindowState(mTask != null);
+        if (task != null) {
+            updateWindowState(true);
+        }
     }
 
     void show(Object task) {
@@ -311,7 +314,7 @@ final class PinnedWindowOverlayController {
             return true;
         }
 
-        if (mGestureDetector != null) {
+        if (mGestureDetector != null && !mDragging && !mIsInRemoveBound) {
             mGestureDetector.onTouchEvent(event);
         }
 
@@ -328,12 +331,14 @@ final class PinnedWindowOverlayController {
                 if (mDragging) {
                     boolean dismissed = false;
                     if (actionMasked == MotionEvent.ACTION_UP && mBridge != null) {
+                        checkRemoveBound(event.getRawX(), event.getRawY());
                         final IWindow window = getIWindow();
                         if (window != null) {
                             if (mIsInRemoveBound) {
                                 dismissed = true;
-                                hideDismissView(true);
                                 moveActivityTaskToBack();
+                                mHandler.removeMessages(MSG_HIDE_DISMISS_VIEW);
+                                hideDismissView(true);
                             } else {
                                 finishTaskPositioning();
                             }
@@ -545,7 +550,11 @@ final class PinnedWindowOverlayController {
         if (mContext == null) {
             return;
         }
-        if (mTaskWindowSurfaceInfo != null && mView == null) {
+        if (mTask == null || mTaskWindowSurfaceInfo == null) {
+            removeOverlayViewInternal();
+            return;
+        }
+        if (mView == null) {
             final PinnedWindowOverlayView view = new PinnedWindowOverlayView(mContext);
             view.setController(this);
             view.setTask(mTask);
@@ -597,7 +606,11 @@ final class PinnedWindowOverlayController {
     }
 
     private void updateView() {
-        if (mTaskWindowSurfaceInfo == null || mParams == null) {
+        if (mTask == null || mTaskWindowSurfaceInfo == null) {
+            removeOverlayViewInternal();
+            return;
+        }
+        if (mParams == null) {
             return;
         }
         if (mView != null) {
@@ -649,9 +662,21 @@ final class PinnedWindowOverlayController {
     }
 
     void updateOverlayPosition(int left, int top, int taskWidth, int taskHeight, float scale) {
-        if (mTask == null) {
+        if (mTask == null || mIsDockedToEdge) {
             return;
         }
+        sendOverlayPosition(left, top, taskWidth, taskHeight, scale, /* forDockedPill= */ false);
+    }
+
+    void updateDockedOverlayPosition(int left, int top, int width, int height) {
+        if (mTask == null || !mIsDockedToEdge) {
+            return;
+        }
+        sendOverlayPosition(left, top, width, height, 1.0f, /* forDockedPill= */ true);
+    }
+
+    private void sendOverlayPosition(int left, int top, int taskWidth, int taskHeight,
+            float scale, boolean forDockedPill) {
         final OverlayPosition position = new OverlayPosition();
         position.generation = mOverlayGeneration;
         position.left = left;
@@ -659,6 +684,7 @@ final class PinnedWindowOverlayController {
         position.taskWidth = taskWidth;
         position.taskHeight = taskHeight;
         position.scale = scale;
+        position.forDockedPill = forDockedPill;
         mHandler.removeMessages(MSG_UPDATE_OVERLAY_POSITION);
         mHandler.obtainMessage(MSG_UPDATE_OVERLAY_POSITION, position).sendToTarget();
     }
@@ -667,6 +693,12 @@ final class PinnedWindowOverlayController {
         if (position == null || position.generation != mOverlayGeneration
                 || mView == null || mParams == null || mWindowManager == null
                 || !mView.isAttachedToWindow()) {
+            return;
+        }
+        if (mIsDockedToEdge && !position.forDockedPill) {
+            return;
+        }
+        if (!mIsDockedToEdge && position.forDockedPill) {
             return;
         }
         final int newWidth = Math.max(1, Math.round(position.taskWidth * position.scale));
@@ -715,6 +747,7 @@ final class PinnedWindowOverlayController {
         spec.cornerRadius = cornerRadius;
         spec.iconSize = iconSize;
         spec.animate = animate;
+        mHandler.removeMessages(MSG_UPDATE_OVERLAY_POSITION);
         mHandler.removeMessages(MSG_EXIT_DOCKED_PILL);
         mHandler.removeMessages(MSG_ENTER_DOCKED_PILL);
         mHandler.obtainMessage(MSG_ENTER_DOCKED_PILL, spec).sendToTarget();
@@ -817,6 +850,7 @@ final class PinnedWindowOverlayController {
         spec.targetTaskW = targetTaskW;
         spec.targetTaskH = targetTaskH;
         spec.targetScale = targetScale;
+        mHandler.removeMessages(MSG_UPDATE_OVERLAY_POSITION);
         mHandler.removeMessages(MSG_ENTER_DOCKED_PILL);
         mHandler.removeMessages(MSG_EXIT_DOCKED_PILL);
         mHandler.obtainMessage(MSG_EXIT_DOCKED_PILL, spec).sendToTarget();
@@ -910,7 +944,7 @@ final class PinnedWindowOverlayController {
 
     void setDockedState(boolean docked) {
         mIsDockedToEdge = docked;
-        if (!docked) {
+        if (!docked && mTask != null) {
             exitDockedMode(false, 0, 0, 0, 0, 0f);
         }
     }
@@ -926,6 +960,9 @@ final class PinnedWindowOverlayController {
     }
 
     private void showDismissViewInternal() {
+        if (mTask == null) {
+            return;
+        }
         if (mDismissView == null && mContext != null) {
             mDismissView = new PinnedWindowDismissView(mContext);
         }
@@ -941,17 +978,25 @@ final class PinnedWindowOverlayController {
     }
 
     private void checkRemoveBound(float x, float y) {
-        if (mDismissView != null) {
-            final boolean inThreshold = mDismissView.isInRemoveThreshold(x, y);
-            mDismissView.setButtonSelected(inThreshold);
-            mIsInRemoveBound = inThreshold;
+        boolean inThreshold = mDismissView != null && mDismissView.isInRemoveThreshold(x, y);
+        if (!inThreshold && mTaskWindowSurfaceInfo != null) {
+            final Rect bounds = mTaskWindowSurfaceInfo.getTaskWindowSurfaceBounds();
+            if (!bounds.isEmpty() && bounds.top <= -Math.round(bounds.height() * 0.25f)) {
+                inThreshold = true;
+            }
         }
+        if (mDismissView != null) {
+            mDismissView.setButtonSelected(inThreshold);
+        }
+        mIsInRemoveBound = inThreshold;
     }
 
     private void moveActivityTaskToBack() {
-        if (mTask != null) {
+        final Object task = mTask;
+        if (task != null) {
             PopUpWindowController.getInstance().moveActivityTaskToBack(
-                    mTask, PopUpViewManagerInternal.MOVE_TO_BACK_FROM_LEAVE_BUTTON);
+                    task, PopUpViewManagerInternal.MOVE_TO_BACK_FROM_LEAVE_BUTTON);
+            setTask(null);
         }
     }
 }

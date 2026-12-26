@@ -16,14 +16,20 @@ import static android.view.WindowManager.LayoutParams.TYPE_PINNED_WINDOW_DISMISS
 import android.animation.TimeInterpolator;
 import android.content.Context;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewPropertyAnimator;
+import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
@@ -42,6 +48,14 @@ final class PinnedWindowDismissView extends FrameLayout {
     private static final long DEFAULT_FADE_DURATION = 240L;
     private static final long DEFAULT_FADE_DURATION_DISMISS = 160L;
     private static final float ALPHA_CUTOFF_THRESHOLD = 0.001f;
+    private static final float BUTTON_SIZE_DP = 48f;
+    private static final float BUTTON_PADDING_DP = 12f;
+    private static final float COMPACT_BUTTON_SIZE_DP = 38f;
+    private static final float COMPACT_BUTTON_PADDING_DP = 9.5f;
+    private static final float DEFAULT_TOP_MARGIN_DP = 10f;
+    private static final float CUTOUT_CLEARANCE_TOP_DP = 8f;
+    private static final float THRESHOLD_BELOW_BUTTON_DP = 20f;
+    private static final float CENTER_CUTOUT_HALF_ZONE_DP = 32f;
 
     private static final TimeInterpolator DEFAULT_INTERPOLATOR =
             new PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f);
@@ -50,7 +64,8 @@ final class PinnedWindowDismissView extends FrameLayout {
 
     private final WindowManager mWindowManager;
     private final Runnable mFadeAnimationEndRunnable;
-    private final int mDismissThresholdY;
+    private final int mBaseDismissThresholdY;
+    private int mDismissThresholdY;
 
     private ImageView mButtonView;
     private boolean mAddedToWm = false;
@@ -71,7 +86,8 @@ final class PinnedWindowDismissView extends FrameLayout {
         mWindowManager = uiContext.getSystemService(WindowManager.class);
 
         final PopUpViewResources res = PopUpViewResources.get();
-        mDismissThresholdY = res != null ? res.getPinnedWindowDismissHeight() : 200;
+        mBaseDismissThresholdY = res != null ? res.getPinnedWindowDismissHeight() : 200;
+        mDismissThresholdY = mBaseDismissThresholdY;
 
         if (res != null) {
             final Context resCtx = res.getResContext();
@@ -102,6 +118,7 @@ final class PinnedWindowDismissView extends FrameLayout {
     }
 
     private void showOnScreenInternal() {
+        updateLayoutForDisplayCutout();
         if (!mAddedToWm) {
             mWmLayoutParams = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
@@ -125,6 +142,13 @@ final class PinnedWindowDismissView extends FrameLayout {
                 PopUpViewLogger.e(TAG, "addView failed", e);
                 mAddedToWm = false;
                 return;
+            }
+        } else if (mWmLayoutParams != null && mWmLayoutParams.height != mDismissThresholdY) {
+            mWmLayoutParams.height = mDismissThresholdY;
+            try {
+                mWindowManager.updateViewLayout(this, mWmLayoutParams);
+            } catch (Exception e) {
+                PopUpViewLogger.w(TAG, "updateViewLayout failed", e);
             }
         }
         if (mButtonView != null) {
@@ -175,11 +199,70 @@ final class PinnedWindowDismissView extends FrameLayout {
                 isDismiss ? DEFAULT_FADE_DURATION_DISMISS : DEFAULT_FADE_DURATION);
     }
 
+    private void updateLayoutForDisplayCutout() {
+        final DisplayMetrics dm = getResources().getDisplayMetrics();
+        final float density = dm.density > 0f ? dm.density : 1f;
+        int displayW = dm.widthPixels;
+        DisplayCutout cutout = null;
+        if (mWindowManager != null) {
+            final WindowMetrics metrics = mWindowManager.getCurrentWindowMetrics();
+            if (metrics != null) {
+                if (metrics.getBounds().width() > 0) {
+                    displayW = metrics.getBounds().width();
+                }
+                final WindowInsets insets = metrics.getWindowInsets();
+                if (insets != null) {
+                    cutout = insets.getDisplayCutout();
+                }
+            }
+        }
+        if (cutout == null) {
+            final Display display = getDisplay() != null ? getDisplay() : getContext().getDisplay();
+            if (display != null) {
+                cutout = display.getCutout();
+            }
+        }
+        final Rect topCutout = cutout != null ? cutout.getBoundingRectTop() : null;
+        final int centerHalfBand = Math.round(CENTER_CUTOUT_HALF_ZONE_DP * density);
+        final int centerX = displayW / 2;
+        final boolean hasCenterCutout = topCutout != null && !topCutout.isEmpty()
+                && topCutout.right > (centerX - centerHalfBand)
+                && topCutout.left < (centerX + centerHalfBand);
+
+        final int buttonSizePx = Math.round(
+                (hasCenterCutout ? COMPACT_BUTTON_SIZE_DP : BUTTON_SIZE_DP) * density);
+        final int buttonPadPx = Math.round(
+                (hasCenterCutout ? COMPACT_BUTTON_PADDING_DP : BUTTON_PADDING_DP) * density);
+        final int topMarginPx = hasCenterCutout
+                ? topCutout.bottom + Math.round(CUTOUT_CLEARANCE_TOP_DP * density)
+                : Math.round(DEFAULT_TOP_MARGIN_DP * density);
+
+        mDismissThresholdY = Math.max(
+                mBaseDismissThresholdY,
+                topMarginPx + buttonSizePx + Math.round(THRESHOLD_BELOW_BUTTON_DP * density));
+
+        if (mButtonView != null) {
+            final FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) mButtonView.getLayoutParams();
+            if (lp != null) {
+                lp.width = buttonSizePx;
+                lp.height = buttonSizePx;
+                lp.topMargin = topMarginPx;
+                lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
+                mButtonView.setLayoutParams(lp);
+            }
+            mButtonView.setPadding(buttonPadPx, buttonPadPx, buttonPadPx, buttonPadPx);
+        }
+    }
+
     boolean isInRemoveThreshold(float y) {
         return y < mDismissThresholdY;
     }
 
     boolean isInRemoveThreshold(float x, float y) {
+        if (y <= 0f) {
+            return true;
+        }
         if (y >= mDismissThresholdY) {
             return false;
         }

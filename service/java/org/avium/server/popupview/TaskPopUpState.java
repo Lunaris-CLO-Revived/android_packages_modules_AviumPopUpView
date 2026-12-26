@@ -200,6 +200,15 @@ final class TaskPopUpState {
         }
         // Populate live Pop-Up View geometry for TRANSIT_OPEN / TO_FRONT / CLOSE / TO_BACK
         // so WMShell PopUpViewTransitionHandler can animate entry/exit smoothly.
+        return peekPopUpViewTransitionData();
+    }
+
+    @Nullable
+    TransitionData peekPopUpViewTransitionData() {
+        final TaskWindowSurfaceInfo info = getSurfaceInfo();
+        if (info == null) {
+            return null;
+        }
         final int winMode = mBridge.getWindowingMode(mContainer);
         if (WindowConfiguration.isPopUpWindowMode(winMode)) {
             final Object dc = mBridge.getDisplayContent(mContainer);

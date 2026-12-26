@@ -1014,8 +1014,8 @@ final class TaskWindowSurfaceInfo {
         mOriginalCenterPositionBeforeDock.y = mDockedPillCenterY;
         setPinnedWindowVerticalPosRatio(mWindowCenterPosition, displayBound, true);
 
-        PinnedWindowOverlayController.getInstance().updateOverlayPosition(
-                layout.overlayX, layout.overlayY, layout.overlayW, layout.overlayH, 1.0f);
+        PinnedWindowOverlayController.getInstance().updateDockedOverlayPosition(
+                layout.overlayX, layout.overlayY, layout.overlayW, layout.overlayH);
     }
 
     void onConfigurationChanged() {
@@ -1300,6 +1300,13 @@ final class TaskWindowSurfaceInfo {
     @NonNull
     TransitionData buildCurrentTransitionData(@NonNull DisplayInfo displayInfo) {
         final TransitionData data = new TransitionData();
+        if (mIsExiting || mIsDockedToEdge) {
+            // Exit animation already faded the surface out or task is parked in edge dock;
+            // suppress transition geometry so it never flashes fullscreen.
+            data.startScale = -1.0f;
+            data.endScale = -1.0f;
+            return data;
+        }
         final float scale = computePositionAndScaleForTransition(this, data.endPos, null);
         data.startPos.set(data.endPos);
         data.startScale = scale;

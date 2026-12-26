@@ -1096,6 +1096,7 @@ final class PopUpAnimationController {
                         if (mDockAnimator == anim) {
                             mDockAnimator = null;
                             mIsAnimating = false;
+                            mHasAnimPosition = false;
                         }
                         scheduleApplyTransaction();
                         if (completed && callback != null) {
@@ -1213,6 +1214,7 @@ final class PopUpAnimationController {
                         if (mDockAnimator == anim) {
                             mDockAnimator = null;
                             mIsAnimating = false;
+                            mHasAnimPosition = false;
                         }
                         scheduleApplyTransaction();
                         if (completed && callback != null) {
